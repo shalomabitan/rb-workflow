@@ -8,6 +8,9 @@ import {
   RouteKind,
   EVENT_RANKS,
   mapEventToStatus,
+  needsVerifiedOutcome,
+  verifiedOutcomeRank,
+  VerifiedQueueOutcome,
   loadConfig,
   Config,
 } from './types';
@@ -195,9 +198,9 @@ function buildCallUpdate(
   event: NormalizedEvent,
   classification: ClassificationResult,
   existingCall: CallRecord | undefined,
-  now: number
+  now: number,
+  newStatus: CallStatus
 ): CallUpdate {
-  const newStatus = mapEventToStatus(event.event_type, existingCall?.status);
   const eventRank = EVENT_RANKS[event.event_type] || 0;
 
   const update: CallUpdate = {
@@ -323,15 +326,26 @@ async function processEvent(
 
   const existingCall = await getCallRecord(supabase, callId);
 
-  if (!shouldApplyEvent(event, existingCall)) {
+  const queue = existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
+  const protectedQueue = needsVerifiedOutcome(queue);
+  if ((protectedQueue && existingCall?.last_processed_rank === verifiedOutcomeRank) || !shouldApplyEvent(event, existingCall)) {
     console.log(`Skipping ${eventType} for ${callId}: out-of-order or duplicate`);
     return;
   }
 
   const classification = await classifyEvent(supabase, event);
   const previousStatus = existingCall?.status;
-  const newStatus = mapEventToStatus(eventType, previousStatus);
-  const update = buildCallUpdate(event, classification, existingCall, now());
+  // Member misses and hangups are provisional. Keep an answer sticky through overflow.
+  const newStatus = protectedQueue
+    ? (eventType === 'phone.callee_answered' || previousStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING')
+    : mapEventToStatus(eventType, previousStatus);
+  const update = buildCallUpdate(event, classification, existingCall, now(), newStatus);
+  if (protectedQueue) {
+    if (!existingCall) update.created_at_ms = event.ringing_start_time_ms || event.event_ts_ms;
+    update.last_event_id = event.event_id;
+    if (!existingCall?.main_queue_ext) update.forwarded_by_extension_number = queue;
+    if (classification.queueConfig) update.route_kind = classification.routeKind;
+  }
 
   console.log(`${eventType} for ${callId}: ${previousStatus || 'NEW'} → ${newStatus} (route=${classification.routeKind})`);
 
@@ -366,7 +380,7 @@ async function processEvent(
         callerPhone: event.caller_phone_e164 || 'Unknown',
         callerName: event.caller_name,
         incomingDateIso: new Date(event.event_ts_ms).toISOString(),
-        callStatus: 'RINGING',
+        callStatus: protectedQueue && newStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING',
         callQueue: queueLabel,
         source: queueName,
         zoomCallId: callId,
@@ -381,7 +395,7 @@ async function processEvent(
     const routeChanged = existingCall.route_kind_current !== classification.routeKind;
     const newQueueLabel = routeChanged ? queueLabel : undefined;
 
-    if (statusChanged && mondayStatus) {
+    if (mondayStatus && (statusChanged || (protectedQueue && newQueueLabel))) {
       try {
         await mondayUpdateStatus(existingCall.monday_item_id, mondayStatus, newQueueLabel);
       } catch (error) {
@@ -431,6 +445,27 @@ async function processEvent(
 // ===================
 // Create Handler with Dependencies
 // ===================
+async function finishQueueCall(deps: ProcessorDependencies, outcome: VerifiedQueueOutcome) {
+  const record = await getCallRecord(deps.supabase, outcome.call_id);
+  if (!record || !needsVerifiedOutcome(record.main_queue_ext) || record.main_queue_ext !== outcome.queue ||
+      record.monday_item_id !== outcome.item || record.last_processed_rank === verifiedOutcomeRank) return;
+  if (!Number.isFinite(outcome.ended) || outcome.ended <= 0 || outcome.ended > deps.now() ||
+      (outcome.status !== 'MISSED' && outcome.status !== 'ENDED')) throw Error('Invalid verified queue outcome');
+  const status = record.status === 'ANSWERED' ? 'ENDED' : outcome.status;
+  // A failed board write stays retryable. All writes for this call use the same FIFO group.
+  await deps.mondayUpdateStatus(outcome.item, status);
+  await saveCallRecord(deps.supabase, outcome.call_id, {
+    status, last_event_rank: verifiedOutcomeRank,
+    last_event_ts_ms: Math.max(record.last_event_ts_ms, outcome.ended), updated_at_ms: deps.now(),
+  }, record);
+  if (record.status === 'RINGING') await deps.lifxOff().catch(err => console.error('LIFX off failed', err));
+  if (record.slack_parent_ts && record.status !== status) {
+    const result = await deps.slackPost(deps.config.slackChannelId,
+      formatStatusUpdateMessage(record.status, status), record.slack_parent_ts);
+    if (!result.ok) console.error('Could not post final status for', outcome.call_id);
+  }
+}
+
 export function createProcessorHandler(deps: ProcessorDependencies) {
   return async function handler(sqsEvent: SQSEvent): Promise<SQSBatchResponse> {
     const batchItemFailures: SQSBatchItemFailure[] = [];
@@ -438,7 +473,12 @@ export function createProcessorHandler(deps: ProcessorDependencies) {
     for (const record of sqsEvent.Records) {
       const startedAt = Date.now();
       try {
-        const event = JSON.parse(record.body) as NormalizedEvent;
+        const event = JSON.parse(record.body) as NormalizedEvent | VerifiedQueueOutcome;
+        if ('kind' in event && event.kind === 'verified-queue-outcome') {
+          await finishQueueCall(deps, event);
+          continue;
+        }
+        if (!('event_type' in event)) throw Error('Unknown call event');
         await processEvent(deps, event);
         // One line per event so Logs Insights can measure Slack latency (see AGENTS.md).
         console.log(JSON.stringify({
