@@ -1,3 +1,5 @@
+import { isPostcardNumber } from './postcards';
+
 // ===================
 // Monday.com API Client
 // ===================
@@ -48,6 +50,7 @@ export const STATUS_LABELS = {
 
 // Call Queue (color) column label indices
 export const QUEUE_LABELS = {
+  POSTCARD: '7',
   MAIN: '3',
   OVERFLOW: '0',
   ANSWERING_SERVICE: '2',
@@ -122,26 +125,39 @@ async function changeMultipleColumnValues(
   }
 }
 
-export async function ensureNumberCalled(apiToken: string, itemId: string, zoomId: string, number: string) {
+async function readRoutingValues(apiToken: string, itemId: string) {
   const query = 'query($id:ID!, $cols:[String!]!){items(ids:[$id]){board{id} column_values(ids:$cols){id text}}}';
   const response = await fetch('https://api.monday.com/v2', { method: 'POST', headers: {
     'Content-Type': 'application/json', Authorization: apiToken }, body: JSON.stringify({ query,
-    variables: { id: itemId, cols: [MONDAY_COLUMNS.NUMBER_CALLED, MONDAY_COLUMNS.ZOOM_CALL_ID] } }) });
+    variables: { id: itemId, cols: [MONDAY_COLUMNS.NUMBER_CALLED, MONDAY_COLUMNS.ZOOM_CALL_ID, MONDAY_COLUMNS.CALL_QUEUE, MONDAY_COLUMNS.SOURCE] } }) });
   if (!response.ok) throw Error('Could not verify the incoming call item');
   const result = await response.json() as { errors?: unknown[]; data?: { items: { board: { id: string };
     column_values: { id: string; text: string | null }[] }[] } };
   const item = result.data?.items[0];
   const value = (key: string) => item?.column_values.find(v => v.id === key);
-  if (result.errors?.length || item?.board.id !== MONDAY_BOARD_ID || value(MONDAY_COLUMNS.ZOOM_CALL_ID)?.text !== zoomId ||
-      !value(MONDAY_COLUMNS.NUMBER_CALLED)) throw Error('Cannot verify number called on the existing item');
-  const current = value(MONDAY_COLUMNS.NUMBER_CALLED)?.text?.replace(/\D/g, '');
+  if (result.errors?.length || item?.board.id !== MONDAY_BOARD_ID || !value(MONDAY_COLUMNS.ZOOM_CALL_ID) ||
+      !value(MONDAY_COLUMNS.NUMBER_CALLED)) throw Error('Cannot verify routing on the existing item');
+  return { zoomId: value(MONDAY_COLUMNS.ZOOM_CALL_ID)?.text, number: value(MONDAY_COLUMNS.NUMBER_CALLED)?.text,
+    queue: value(MONDAY_COLUMNS.CALL_QUEUE)?.text, source: value(MONDAY_COLUMNS.SOURCE)?.text };
+}
+
+export async function ensureNumberCalled(apiToken: string, itemId: string, zoomId: string, number: string) {
+  const routing = await readRoutingValues(apiToken, itemId);
+  if (routing.zoomId !== zoomId) throw Error('Cannot verify number called on the existing item');
+  const current = routing.number?.replace(/\D/g, '');
+  const changes: Record<string, unknown> = {};
   if (current) {
     if (current !== number.slice(1) && !(number.startsWith('+1') && current === number.slice(2))) {
       throw Error('Different public number already stored on this item');
     }
-    return;
+  } else {
+    changes[MONDAY_COLUMNS.NUMBER_CALLED] = { phone: number, countryShortName: 'US' };
   }
-  await changeMultipleColumnValues(apiToken, itemId, { [MONDAY_COLUMNS.NUMBER_CALLED]: { phone: number, countryShortName: 'US' } });
+  if (isPostcardNumber(number)) {
+    if (routing.queue !== '111') changes[MONDAY_COLUMNS.CALL_QUEUE] = { label: '111' };
+    if (routing.source !== '111') changes[MONDAY_COLUMNS.SOURCE] = '111';
+  }
+  if (Object.keys(changes).length) await changeMultipleColumnValues(apiToken, itemId, changes);
 }
 
 export async function updateMondayItemStatus(
@@ -155,10 +171,20 @@ export async function updateMondayItemStatus(
   };
 
   if (queue) {
-    columnValues[MONDAY_COLUMNS.CALL_QUEUE] = { index: parseInt(QUEUE_LABELS[queue], 10) };
+    const before = await readRoutingValues(apiToken, itemId);
+    columnValues[MONDAY_COLUMNS.CALL_QUEUE] = isPostcardNumber(before.number)
+      ? { label: '111' } : { index: parseInt(QUEUE_LABELS[queue], 10) };
   }
 
   await changeMultipleColumnValues(apiToken, itemId, columnValues);
+  // A late overflow event can race with linking the verified public number.
+  // Recheck after the status mutation so either ordering preserves the campaign.
+  if (queue) {
+    const routing = await readRoutingValues(apiToken, itemId);
+    if (routing.zoomId && isPostcardNumber(routing.number) && routing.queue !== '111') {
+      await changeMultipleColumnValues(apiToken, itemId, { [MONDAY_COLUMNS.CALL_QUEUE]: { label: '111' } });
+    }
+  }
 }
 
 export async function createMondayItem(

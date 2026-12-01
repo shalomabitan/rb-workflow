@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ensureNumberCalled, updateMondayItemStatus } from '../src/monday';
+import { isPostcardNumber } from '../src/postcards';
 import { BridgeLeg, linkFirstNumber, matchQueueArrival, QueueArrival } from '../src/first-number-link';
 import { incomingMessage } from '../src/incoming-alerts';
 import { singleQueueSettings } from '../src/twilio-entry';
 import { forwardedTo, readBridgeLegs, readZoomHistory } from '../scripts/link-first-number';
 
-const bridge = '+12125550101', landing = '+12125550102', original = '+18555550100';
+const bridge = '+12125550101', landing = '+12125550102', original = '+18553028339';
 const queue = '8001', caller = '+12125550123', ts = '12345.000100';
 const settings = singleQueueSettings(bridge, landing, original, { [original]: 'queue111' });
 const start = Date.parse('2026-01-02T00:00:01Z');
@@ -35,6 +37,59 @@ function fixture(initial?: string) {
   return { run, services, create, message };
 }
 
+
+describe('postcard attribution', () => {
+  it.each(['+18553028339', '+19097577507', '+18589999198', '+17147708136', '+18779201984',
+    '+14085161306', '+18054160805', '(855) 302-8339'])('recognizes the exact public number %s', number => {
+    expect(isPostcardNumber(number)).toBe(true);
+  });
+  it.each(['+18778528339', '+18776138873', '+17145818993', bridge, landing, '', '111', '+185530283399'])(
+    'keeps other numbers out of 111 (%s)', number => { expect(isPostcardNumber(number)).toBe(false); });
+
+  it('links an in-flight receipt from the old format after verifying its original number', async () => {
+    const f = fixture();
+    const old = f.message.text.replace('> *Queue:* Main (MAIN)', '> *Queue:* 111 (MAIN)');
+    expect(await f.run(true, [leg], [arrival, outer], { ...alert, receipt: {
+      parentSid: leg.parentSid, channel: 'test', ts, text: old,
+    } } as typeof alert)).toBe('linked');
+    expect(f.services.createOnce).toHaveBeenCalledWith(leg.parentSid, expect.objectContaining({ callQueue: 'POSTCARD' }));
+  });
+
+  it('sets the queue and source on an existing exact-ID item even when its number was already set', async () => {
+    const mutations: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, opts) => {
+      const { query, variables } = JSON.parse(opts.body);
+      if (query.includes('change_multiple_column_values')) mutations.push(JSON.parse(variables.columnValues));
+      const values = [
+        { id: 'text_mkyxh5fw', text: '1001' }, { id: 'phone_mkyxcxzk', text: '(855) 302-8339' },
+        { id: 'color_mkz5s61c', text: 'MAIN' }, { id: 'text_mkyxbg9c', text: 'Main' },
+      ];
+      return Response.json({ data: { items: [{ board: { id: '18393063747' }, column_values: values }] } });
+    }));
+    await ensureNumberCalled('test', '77', '1001', original);
+    expect(mutations).toEqual([{ color_mkz5s61c: { label: '111' }, text_mkyxbg9c: '111' }]);
+    await expect(ensureNumberCalled('test', '77', 'wrong-id', original)).rejects.toThrow();
+    await expect(ensureNumberCalled('test', '77', '1001', '+18778528339')).rejects.toThrow();
+    expect(mutations).toHaveLength(1);
+  });
+
+  it('restores attribution if the verified number arrives during an overflow status update', async () => {
+    const mutations: Record<string, unknown>[] = [];
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (_url, opts) => {
+      const { query, variables } = JSON.parse(opts.body);
+      if (query.includes('change_multiple_column_values')) mutations.push(JSON.parse(variables.columnValues));
+      else reads++;
+      const values = [{ id: 'text_mkyxh5fw', text: '1001' },
+        { id: 'phone_mkyxcxzk', text: reads < 2 ? null : original },
+        { id: 'color_mkz5s61c', text: 'OVERFLOW' }];
+      return Response.json({ data: { items: [{ board: { id: '18393063747' }, column_values: values }] } });
+    }));
+    await updateMondayItemStatus('test', '77', 'ENDED', 'OVERFLOW');
+    expect(mutations).toEqual([{ status: { index: 4 }, color_mkz5s61c: { index: 0 } }, { color_mkz5s61c: { label: '111' } }]);
+  });
+});
+
 describe('the first-number bridge', () => {
   it('finds one existing item and edits the exact original alert in the existing queue format', async () => {
     const f = fixture('77');
@@ -42,12 +97,12 @@ describe('the first-number bridge', () => {
     expect(f.services.itemForZoomCall).toHaveBeenCalledWith('1001');
     expect(f.create).not.toHaveBeenCalled();
     expect(f.services.ensureNumberCalled).toHaveBeenCalledWith('77', '1001', original);
-    expect(f.services.edit).toHaveBeenCalledWith('test', ts, incomingMessage({ route: 'queue111', callerNumber: caller, mondayItemId: '77' }));
+    expect(f.services.edit).toHaveBeenCalledWith('test', ts, incomingMessage({ route: 'queue111', callerNumber: caller, verifiedNumberCalled: original, mondayItemId: '77' }));
     expect(await f.run()).toBe('already-linked');
     expect(f.services.edit).toHaveBeenCalledTimes(1);
   });
   it('uses the public number proven by the forwarding leg on a shared queue bridge', async () => {
-    const second = '+12125550144';
+    const second = '+14085161306';
     const shared = { ...settings, advertised: { ...settings.advertised, [second]: 'queue111' as const },
       publicNumbers: { queue111: [original, second] } };
     const f = fixture();
@@ -72,8 +127,8 @@ describe('the first-number bridge', () => {
     const services = { ...f.services, menuQueue: async () => selected ? { name: '111', kind: 'MAIN', extension: queue } : undefined };
     expect(await linkFirstNumber(menuLeg, [menuLeg], rows, receipt, multi, 'test', '9003', services, true)).toBe('linked');
     expect(f.services.createOnce).toHaveBeenCalledWith(leg.parentSid, expect.objectContaining({
-      numberCalled: menu, source: selected ? '111' : 'Main Auto Receptionist', callQueue: selected ? 'MAIN' : undefined }));
-    expect(f.services.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining(selected ? '111 (MAIN)' : 'Main Auto Receptionist (MAIN MENU)'));
+      numberCalled: menu, source: selected ? 'Main' : 'Main Auto Receptionist', callQueue: selected ? 'MAIN' : undefined }));
+    expect(f.services.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining(selected ? 'Main (MAIN)' : 'Main Auto Receptionist (MAIN MENU)'));
     expect(f.services.edit).toHaveBeenCalledTimes(1);
   });
   it('handles simultaneous member events, two workers and a later redelivery', async () => {
@@ -83,7 +138,7 @@ describe('the first-number bridge', () => {
     expect(await f.run()).toBe('already-linked');
     expect(f.create).toHaveBeenCalledTimes(1);
     expect(f.services.createOnce).toHaveBeenCalledWith(leg.parentSid, expect.objectContaining({
-      numberCalled: original, zoomCallId: arrival.call_id, callQueue: 'MAIN', callStatus: 'ANSWERED' }));
+      numberCalled: original, zoomCallId: arrival.call_id, callQueue: 'POSTCARD', callStatus: 'ANSWERED' }));
     expect(f.message.text).toContain('111 (MAIN)');
   });
   it('recovers the same item after a lost create response', async () => {

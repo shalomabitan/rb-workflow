@@ -1,3 +1,4 @@
+import { queueWithoutPostcardAttribution } from './postcards';
 import { classifyNotice, claimNotice, finishNotice, pendingNotices, saveNoticeReceipt } from './bridge-notices';
 import { getMondayItemUrl } from './monday';
 import { formatNewCallMessage, postSlackMessage } from './slack';
@@ -33,7 +34,7 @@ export async function releaseUnrelatedNotices(credentials: ZoomCredentials, sett
       if (notice.state === 'sending') throw Error('Review uncertain Slack delivery for Zoom call ' + notice.id);
       if (!await claimNotice(notice.id)) continue;
       const text = formatNewCallMessage(row.caller_phone_e164 || 'Unknown', row.caller_name,
-        row.forwarded_by_name || row.route_kind, row.route_kind, row.monday_item_id ? getMondayItemUrl(row.monday_item_id) : undefined);
+        queueWithoutPostcardAttribution(row.forwarded_by_name || row.route_kind), row.route_kind, row.monday_item_id ? getMondayItemUrl(row.monday_item_id) : undefined);
       const result = await postSlackMessage(process.env.SLACK_BOT_TOKEN!, { channel, text, unfurl_links: false,
         metadata: { event_type: 'roofbuddy_zoom_call', event_payload: { zoom_call_id: notice.id } } });
       if (!result.ok || !result.ts || result.channel !== channel) throw Error('Unconfirmed deferred Slack delivery');

@@ -1,5 +1,6 @@
 import { EntryRoute, incomingMessage } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
+import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { MondayItemInput } from './monday';
 
 export interface BridgeLeg {
@@ -124,10 +125,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const ts = alert.ts!;
   const call = { route, callerNumber: leg.caller, callerName: alert.callerName };
   const expected = incomingMessage(call);
+  // An in-flight call may still have the exact pre-deployment notification.
+  const allowedOriginals = new Set([expected]);
+  if (route === 'queue111') allowedOriginals.add(expected.replace('> *Queue:* Main (MAIN)', '> *Queue:* 111 (MAIN)'));
   let originalText: string;
   if (alert.receipt) {
     const r = alert.receipt;
-    if (r.channel !== channel || r.ts !== ts || r.parentSid !== leg.parentSid || r.text !== expected ||
+    if (r.channel !== channel || r.ts !== ts || r.parentSid !== leg.parentSid || !allowedOriginals.has(r.text) ||
         !await services.permalinkMatches(channel, ts)) return 'unverified-message';
     originalText = r.text;
   } else {
@@ -137,8 +141,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     originalText = original.text;
   }
   if (route === 'receptionist' && !services.menuQueue) throw Error('Missing menu history reader');
-  const firstQueue = route === 'queue111' ? { name: '111', kind: 'MAIN', extension: queueExt } : await services.menuQueue!(arrival);
-  const finalCall = { ...call, firstQueue };
+  const postcard = isPostcardNumber(origin.callee_did_number);
+  const routedQueue = route === 'queue111'
+    ? { name: 'Main', kind: 'MAIN', extension: queueExt }
+    : await services.menuQueue!(arrival);
+  const firstQueue = routedQueue && { ...routedQueue,
+    name: postcard ? '111' : queueWithoutPostcardAttribution(routedQueue.name) };
+  const finalCall = { ...call, firstQueue, verifiedNumberCalled: origin.callee_did_number };
   const ownership = firstQueue ?? { name: 'Main Auto Receptionist', kind: 'OTHER', extension: queueExt };
   let item = await services.itemForZoomCall(zoomId);
   if (item && !/^\d+$/.test(item)) throw Error('Invalid Monday item ID');
@@ -147,7 +156,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       (owner?.monday_item_id && String(owner.monday_item_id) !== item)) return 'workflow-conflict';
   const alreadyLinked = !!item && (originalText === incomingMessage({ ...finalCall, mondayItemId: item }) ||
     (!!alert.receipt && await services.editRecorded(leg.parentSid, zoomId, item, channel, ts)));
-  if (!alreadyLinked && originalText !== expected) return 'message-changed';
+  if (!alreadyLinked && !allowedOriginals.has(originalText)) return 'message-changed';
   if (!apply) return alreadyLinked ? 'already-linked' : item ? 'ready' : 'would-create-item';
   const status = arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED';
   await services.reserve(leg.parentSid, zoomId, channel, ts, item, leg.caller, leg.initiated, ended, status, ownership);
@@ -155,7 +164,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   if (!item) {
     item = await services.createOnce(leg.parentSid, { zoomCallId: zoomId, callerPhone: leg.caller,
       callerName: alert.callerName, incomingDateIso: new Date(origin.start_time!).toISOString(),
-      callStatus: status, callQueue: firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
+      callStatus: status, callQueue: postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
         firstQueue?.kind === 'ANSWERING_SERVICE' ? 'ANSWERING_SERVICE' : undefined,
       source: ownership.name, numberCalled: origin.callee_did_number });
     if (!item) return 'awaiting-item';

@@ -1,3 +1,4 @@
+import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { getMondayItemUrl } from './monday';
 import { formatNewCallMessage, updateSlackMessage } from './slack';
 
@@ -5,6 +6,7 @@ export type EntryRoute = 'queue111' | 'receptionist';
 export interface IncomingCall {
   route: EntryRoute;
   callerNumber?: string;
+  verifiedNumberCalled?: string;
   callerName?: string;
   mondayItemId?: string;
   // First actual queue, verified by Zoom. Overflow and later transfers belong in the thread.
@@ -19,9 +21,12 @@ export function incomingMessage(call: IncomingCall): string {
   const name = call.callerName ? slackText(call.callerName) : undefined;
   const phone = slackText(call.callerNumber || 'Unknown');
   const itemUrl = call.mondayItemId ? getMondayItemUrl(call.mondayItemId) : undefined;
-  if (call.route === 'queue111') return formatNewCallMessage(phone, name, '111', 'MAIN', itemUrl);
+  if (isPostcardNumber(call.verifiedNumberCalled)) {
+    return formatNewCallMessage(phone, name, '111', 'MAIN', itemUrl);
+  }
+  if (call.route === 'queue111') return formatNewCallMessage(phone, name, 'Main', 'MAIN', itemUrl);
   if (call.firstQueue) {
-    return formatNewCallMessage(phone, name, slackText(call.firstQueue.name), slackText(call.firstQueue.kind), itemUrl);
+    return formatNewCallMessage(phone, name, slackText(queueWithoutPostcardAttribution(call.firstQueue.name)), slackText(call.firstQueue.kind), itemUrl);
   }
   return formatNewCallMessage(phone, name, 'Main Auto Receptionist', 'MAIN MENU', itemUrl);
 }
