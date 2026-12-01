@@ -37,7 +37,7 @@ describe('Twilio entry routing', () => {
 
 describe('existing Slack layout', () => {
   it('matches the established queue 111 text byte-for-byte including the board link', () => {
-    const caller = { route: 'queue111' as const, callerName: 'Example', callerNumber: number, mondayItemId: '42' };
+    const caller = { route: 'queue111' as const, callerName: 'Example', callerNumber: number, verifiedNumberCalled: '+18553028339', mondayItemId: '42' };
     expect(incomingMessage(caller)).toBe(formatNewCallMessage(number, 'Example', '111', 'MAIN', getMondayItemUrl('42')));
     expect(incomingMessage({ ...caller, firstQueue: { name: 'Office Hours Overflow', kind: 'OVERFLOW' } })).toBe(incomingMessage(caller));
   });
@@ -51,7 +51,12 @@ describe('existing Slack layout', () => {
     }, edit);
     expect(edit).toHaveBeenCalledTimes(1);
     expect(edit).toHaveBeenCalledWith('test-token', 'channel', '42.1',
-      formatNewCallMessage(number, undefined, '111', 'MAIN', getMondayItemUrl('42')));
+      formatNewCallMessage(number, undefined, 'Main', 'MAIN', getMondayItemUrl('42')));
+  });
+
+  it('keeps an early alert neutral until an original postcard number is known', () => {
+    expect(incomingMessage({ route: 'queue111', callerNumber: number })).toContain('*Queue:* Main (MAIN)');
+    expect(incomingMessage({ route: 'queue111', verifiedNumberCalled: '+18776138873' })).not.toContain('111 (MAIN)');
   });
 
   it('retains private caller labels and escapes caller-provided Slack markup', () => {
