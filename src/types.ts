@@ -185,6 +185,23 @@ export const EVENT_RANKS: Record<string, number> = {
   'phone.callee_call_history_completed': 50,
 };
 
+// These queues ring several extensions and can then ring a shared overflow queue.
+export const verifiedOutcomeQueues = ['8010', '8003'];
+export const verifiedOutcomeRank = 60;
+
+export function needsVerifiedOutcome(extension?: string): boolean {
+  return extension !== undefined && verifiedOutcomeQueues.includes(extension);
+}
+
+export interface VerifiedQueueOutcome {
+  kind: 'verified-queue-outcome';
+  call_id: string;
+  queue: string;
+  item: string;
+  ended: number;
+  status: 'MISSED' | 'ENDED';
+}
+
 export function mapEventToStatus(eventType: string, currentStatus?: CallStatus): CallStatus {
   switch (eventType) {
     case 'phone.callee_ringing':
