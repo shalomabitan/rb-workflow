@@ -11,6 +11,7 @@ import {
   loadConfig,
   Config,
 } from './types';
+import { queueWithoutPostcardAttribution } from './postcards';
 import { createMondayItem, updateMondayItemStatus, getMondayItemUrl, MondayItemInput, QUEUE_LABELS, STATUS_LABELS } from './monday';
 import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
@@ -350,6 +351,7 @@ async function processEvent(
 
   const isNewCall = !existingCall;
   const queueLabel = routeKindToQueueLabel(classification.routeKind);
+  const queueName = classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name);
 
   // The early alert and its board item share one owner for this dedicated number.
   const bridgeOwnsAlert = !!event.callee_phone_e164 &&
@@ -366,7 +368,7 @@ async function processEvent(
         incomingDateIso: new Date(event.event_ts_ms).toISOString(),
         callStatus: 'RINGING',
         callQueue: queueLabel,
-        source: classification.queueConfig?.name,
+        source: queueName,
         zoomCallId: callId,
       });
       update.monday_item_id = mondayItemId;
@@ -396,7 +398,7 @@ async function processEvent(
       const slackMessage = formatNewCallMessage(
         event.caller_phone_e164 || 'Unknown',
         event.caller_name,
-        classification.queueConfig?.name || classification.routeKind,
+        queueName || classification.routeKind,
         classification.routeKind,
         mondayUrl
       );
@@ -413,7 +415,7 @@ async function processEvent(
         answeredBy: event.callee_name,
         duration: event.duration_sec,
         routeKind: classification.routeKind,
-        queueName: classification.queueConfig?.name,
+        queueName,
       });
       await slackPost(config.slackChannelId, slackMessage, existingCall.slack_parent_ts);
     } catch (error) {
