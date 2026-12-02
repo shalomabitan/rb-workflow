@@ -90,6 +90,48 @@ describe('postcard attribution', () => {
   });
 });
 
+describe('the public Yard Sign route', () => {
+  const publicNumber = '+18449228339';
+  const route = 'yardSign' as const;
+  const routeSettings = { advertised: { [publicNumber]: route }, ingress: { [bridge]: route },
+    destinations: { yardSign: landing }, publicNumbers: { yardSign: [publicNumber] } };
+  const posted = { ...alert, route, receipt: { parentSid: leg.parentSid, channel: 'test', ts,
+    text: incomingMessage({ route, callerNumber: caller }) } };
+  const rows = [{ ...arrival, callee_ext_number: '8003' }, { ...outer, callee_did_number: publicNumber }];
+  function board(initial?: string) {
+    const f = fixture(initial);
+    return { ...f.services, earlyYardItem: vi.fn(async () => ({ item: '77', channel: 'test', ts, caller })),
+      yardSignOutcome: vi.fn(async (): Promise<{ status: 'MISSED' | 'ENDED'; overflow: boolean } | undefined> =>
+        ({ status: 'MISSED', overflow: true })), finishYardSign: vi.fn(async () => {}) };
+  }
+  it('binds the original alert and early item through overflow without making another item', async () => {
+    const s = board();
+    expect(posted.receipt.text).toContain('Yard Sign (MAIN)');
+    expect(await linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', '8003', s, true)).toBe('linked');
+    expect(s.createOnce).not.toHaveBeenCalled();
+    expect(s.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
+    expect(s.finishYardSign).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!), { status: 'MISSED', overflow: true });
+    expect(s.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining('Yard Sign (MAIN)'));
+    expect(s.edit.mock.calls[0][2]).toContain('/pulses/77');
+  });
+  it('waits for the whole call and refuses another item or a direct dial of the private number', async () => {
+    const s = board('999');
+    expect(await linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', '8003', s, true)).toBe('workflow-conflict');
+    s.yardSignOutcome.mockResolvedValue(undefined);
+    expect(await linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', '8003', s, true)).toBe('awaiting-history');
+    expect(await linkFirstNumber(leg, [leg], rows.slice(0, 1), posted, routeSettings, 'test', '8003', s, true)).toBe('unverified-origin');
+    expect(s.finishYardSign).not.toHaveBeenCalled();
+    expect(s.createOnce).not.toHaveBeenCalled();
+  });
+  it('allows a single withheld caller on the dedicated route and declines overlapping withheld callers', () => {
+    const hiddenLeg = { ...leg, caller: 'anonymous' };
+    const hidden = [{ ...rows[0], caller_did_number: undefined }];
+    expect(matchQueueArrival(hiddenLeg, [hiddenLeg], hidden, landing, '8003', 'call_queue', true)).toBe(arrival.call_id);
+    const other = { ...hiddenLeg, parentSid: 'CA' + 'f'.repeat(32) };
+    expect(matchQueueArrival(hiddenLeg, [hiddenLeg, other], hidden, landing, '8003', 'call_queue', true)).toBeUndefined();
+  });
+});
+
 describe('the first-number bridge', () => {
   it('finds one existing item and edits the exact original alert in the existing queue format', async () => {
     const f = fixture('77');

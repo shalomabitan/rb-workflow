@@ -84,6 +84,7 @@ functions:
       YARD_SIGN_PILOT: ${sls:stage}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       MENU_LANDING: ${ssm:/zoom-workflow/first-number/menu-landing, ''}
+      YARD_SIGN_LANDING: ${ssm:/zoom-workflow/first-number/yard-sign-landing, ''}
       FIRST_NUMBER_LANDING: ${ssm:/zoom-workflow/first-number/landing, ''}
     timeout: 30
     memorySize: 1024  # More memory = more CPU = faster cold starts and API fan-out
@@ -111,6 +112,7 @@ functions:
     environment:
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       FIRST_NUMBER_STAGE: ${sls:stage}
+      EVENTS_QUEUE_URL: !Ref EventsQueue
       SUPABASE_SERVICE_KEY: ''
       MONDAY_API_TOKEN: ''
       ZOOM_WEBHOOK_SECRET: ''
@@ -239,6 +241,10 @@ resources:
                 - Effect: Allow
                   Action: dynamodb:UpdateItem
                   Resource: !GetAtt BridgeNoticeTable.Arn
+
+                - Effect: Allow
+                  Action: sqs:SendMessage
+                  Resource: !GetAtt EventsQueue.Arn
 
     FirstNumberLinkRole:
       Type: AWS::IAM::Role

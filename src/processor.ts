@@ -20,6 +20,7 @@ import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
+import { openYardItem, YardItemJob } from './public-yard-item';
 import { turnBulbOff } from './lifx';
 
 // ===================
@@ -374,9 +375,14 @@ async function processEvent(
     (isNewCall && await holdPrivateNotice(event));
 
   const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
-  if (reviewNotice) await deferNotice(event);
+  const yardLanding = !!process.env.YARD_SIGN_LANDING && event.callee_phone_e164 === process.env.YARD_SIGN_LANDING;
+  const possibleYard = reviewNotice && !!process.env.YARD_SIGN_LANDING && await mightBeBridged(event, 'yardSign');
+  // The signed dial callback opens the Yard Sign item. Zoom member events can
+  // first identify the shared overflow queue, so wait for history to assign those.
+  const holdItem = possibleYard || yardLanding;
+  if (reviewNotice) await deferNotice(event, holdItem);
 
-  if (isNewCall && queueLabel && !bridgeOwnsAlert) {
+  if (isNewCall && queueLabel && !bridgeOwnsAlert && !holdItem) {
     try {
       const mondayItemId = await mondayCreate({
         callerPhone: event.caller_phone_e164 || 'Unknown',
@@ -408,7 +414,7 @@ async function processEvent(
 
   const shouldPostSlack = queueLabel !== undefined;
 
-  if (shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice) {
+  if (shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice && !yardLanding) {
     try {
       const mondayUrl = update.monday_item_id ? getMondayItemUrl(update.monday_item_id) : undefined;
       const slackMessage = formatNewCallMessage(
@@ -475,7 +481,11 @@ export function createProcessorHandler(deps: ProcessorDependencies) {
     for (const record of sqsEvent.Records) {
       const startedAt = Date.now();
       try {
-        const event = JSON.parse(record.body) as NormalizedEvent | VerifiedQueueOutcome;
+        const event = JSON.parse(record.body) as NormalizedEvent | VerifiedQueueOutcome | YardItemJob;
+        if ('kind' in event && event.kind === 'open-yard-sign-item') {
+          await openYardItem(event);
+          continue;
+        }
         if ('kind' in event && event.kind === 'verified-queue-outcome') {
           await finishQueueCall(deps, event);
           continue;

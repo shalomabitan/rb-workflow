@@ -1,6 +1,6 @@
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { readZoomHistory, zoomToken, ZoomCredentials } from '../scripts/link-first-number';
-import { QueueArrival } from './first-number-link';
+import type { QueueArrival } from './first-number-link';
 import { getSupabaseClient } from './supabase';
 import { needsVerifiedOutcome, verifiedOutcomeQueues, verifiedOutcomeRank, VerifiedQueueOutcome } from './types';
 
@@ -14,11 +14,12 @@ interface PendingCall {
 interface PathLeg {
   call_id?: string;
   callee_ext_type?: string;
+  callee_ext_number?: string;
   result?: string;
   end_time?: string;
 }
 
-interface CompletedPath extends QueueArrival {
+export interface CompletedPath extends QueueArrival {
   call_elements?: PathLeg[];
   call_path?: PathLeg[];
 }
@@ -31,16 +32,18 @@ const answered = new Set(['answered', 'accepted', 'connected', 'call_connected',
 const unanswered = new Set(['missed', 'abandoned', 'no_answer', 'ring_timeout', 'rejected', 'busy',
   'voicemail', 'canceled', 'cancelled', 'unconnected', 'call_failed']);
 
-function matchesOrigin(call: PendingCall, row: QueueArrival) {
+function matchesOrigin(call: PendingCall, row: QueueArrival, yardLanding?: string) {
   const queue = call.forwarded_by_extension_number;
   return needsVerifiedOutcome(queue) && row.call_id === call.call_id && row.direction === 'inbound' &&
     row.callee_ext_type === 'call_queue' && row.callee_ext_number === queue &&
-    publicNumbers[queue].includes(row.callee_did_number || '');
+    (publicNumbers[queue].includes(row.callee_did_number || '') ||
+      (queue === '8003' && !!yardLanding && row.callee_did_number === yardLanding));
 }
 
-export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number):
+export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number, yardLanding?: string):
     VerifiedQueueOutcome | undefined {
-  if (!matchesOrigin(call, row) || !matchesOrigin(call, path)) return;
+  if (!matchesOrigin(call, row, yardLanding) || !matchesOrigin(call, path, yardLanding) ||
+      path.callee_did_number !== row.callee_did_number) return;
   const ended = Date.parse(path.end_time || '');
   const started = Date.parse(path.start_time || '');
   const legs = path.call_elements ?? path.call_path;

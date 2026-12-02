@@ -12,16 +12,16 @@ const pendingKey = (id: string) => ({ pk: { S: 'pending' }, sk: { S: id } });
 const callerKey = (phone?: string) => phone && /^\+[1-9]\d{7,14}$/.test(phone)
   ? 'caller/' + createHash('sha256').update(phone).digest('hex') : undefined;
 
-export async function rememberBridge(phone: string, sid: string, started: number) {
-  const key = callerKey(phone);
+export async function rememberBridge(phone: string, sid: string, started: number, route?: string) {
+  const key = callerKey(phone) ?? (route === 'yardSign' ? 'caller/withheld' : undefined);
   if (!key || !table() || !/^CA[0-9a-f]{32}$/i.test(sid)) return;
   await db.send(new UpdateItemCommand({ TableName: table(), Key: { pk: { S: key }, sk: { S: sid } },
-    UpdateExpression: 'SET started = if_not_exists(started, :s), expires = :e',
-    ExpressionAttributeValues: { ':s': { N: String(started) }, ':e': { N: String(days(1)) } } }));
+    UpdateExpression: 'SET started = if_not_exists(started, :s), expires = :e' + (route ? ', entry_route = :r' : ''),
+    ExpressionAttributeValues: { ':s': { N: String(started) }, ':e': { N: String(days(1)) }, ...(route ? { ':r': { S: route } } : {}) } }));
 }
 
-export async function endBridge(phone: string, sid: string, ended: number) {
-  const key = callerKey(phone);
+export async function endBridge(phone: string, sid: string, ended: number, route?: string) {
+  const key = callerKey(phone) ?? (route === 'yardSign' ? 'caller/withheld' : undefined);
   if (!key || !table() || !/^CA[0-9a-f]{32}$/i.test(sid) || !Number.isFinite(ended)) return;
   try {
     await db.send(new UpdateItemCommand({ TableName: table(), Key: { pk: { S: key }, sk: { S: sid } },
@@ -30,15 +30,16 @@ export async function endBridge(phone: string, sid: string, ended: number) {
   } catch (e) { if ((e as Error).name !== 'ConditionalCheckFailedException') throw e; }
 }
 
-export async function mightBeBridged(event: NormalizedEvent) {
-  const key = callerKey(event.caller_phone_e164);
+export async function mightBeBridged(event: NormalizedEvent, route?: 'yardSign') {
+  const key = callerKey(event.caller_phone_e164) ?? (process.env.YARD_SIGN_LANDING ? 'caller/withheld' : undefined);
   if (!key || !table()) return false;
   const time = event.ringing_start_time_ms || event.event_ts_ms;
   let cursor;
   do {
     const page: QueryCommandOutput = await db.send(new QueryCommand({ TableName: table(), ConsistentRead: true,
-      KeyConditionExpression: 'pk = :k', FilterExpression: '(started BETWEEN :lo AND :hi) AND (attribute_not_exists(ended) OR ended >= :ring)', Select: 'COUNT',
-      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key },
+      KeyConditionExpression: 'pk = :k', FilterExpression: '(started BETWEEN :lo AND :hi) AND (attribute_not_exists(ended) OR ended >= :ring)' +
+        (route ? ' AND entry_route = :route' : ''), Select: 'COUNT',
+      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key }, ...(route ? { ':route': { S: route } } : {}),
         ':ring': { N: String(time - 3000) }, ':lo': { N: String(time - fourHours) }, ':hi': { N: String(time + 2000) } } }));
     if (page.Count) return true;
     cursor = page.LastEvaluatedKey;
@@ -46,13 +47,13 @@ export async function mightBeBridged(event: NormalizedEvent) {
   return false;
 }
 
-export interface PendingNotice { id: string; time: number; state?: string; ts?: string }
+export interface PendingNotice { id: string; time: number; state?: string; ts?: string; heldItem?: boolean }
 
-export async function deferNotice(event: NormalizedEvent) {
+export async function deferNotice(event: NormalizedEvent, heldItem = false) {
   try {
     await db.send(new PutItemCommand({ TableName: table(), ConditionExpression: 'attribute_not_exists(pk)',
       Item: { ...pendingKey(event.call_id), started: { N: String(event.event_ts_ms) },
-        expires: { N: String(days(7)) } } }));
+        ...(heldItem ? { heldItem: { BOOL: true } } : {}), expires: { N: String(days(7)) } } }));
   } catch (e) { if ((e as Error).name !== 'ConditionalCheckFailedException') throw e; }
 }
 
@@ -63,7 +64,8 @@ export async function pendingNotices(): Promise<PendingNotice[]> {
   do {
     const page: QueryCommandOutput = await db.send(new QueryCommand({ TableName: table(), ConsistentRead: true, ExclusiveStartKey: cursor,
       KeyConditionExpression: 'pk = :k', ExpressionAttributeValues: { ':k': { S: 'pending' } } }));
-    for (const i of page.Items || []) rows.push({ id: i.sk.S!, time: Number(i.started.N), state: i.delivery?.S, ts: i.ts?.S });
+    for (const i of page.Items || []) rows.push({ id: i.sk.S!, time: Number(i.started.N), state: i.delivery?.S,
+      ts: i.ts?.S, heldItem: i.heldItem?.BOOL });
     cursor = page.LastEvaluatedKey;
   } while (cursor);
   return rows;

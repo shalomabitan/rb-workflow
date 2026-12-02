@@ -1,9 +1,12 @@
 // Usage: npm run link:first-number -- YYYY-MM-DD [--apply]. The date is UTC.
 // Reads complete neighboring days so calls across midnight can disqualify a match.
 import { firstQueueNode, ZoomElement } from '../src/zoom-alert-update';
-import { EntryRoute } from '../src/incoming-alerts';
+import { EntryRoute, yardSign } from '../src/incoming-alerts';
+import { verifiedOutcomeRank } from '../src/types';
+import type { YardSignOutcome } from '../src/first-number-link';
+import { enqueueYardItem, yardItemReceipt } from '../src/public-yard-item';
 import { QueueIdentity, BridgeLeg, linkFirstNumber, OriginalMessage, PostedAlert, QueueArrival } from '../src/first-number-link';
-import { createMondayItem, ensureNumberCalled, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
+import { createMondayItem, ensureNumberCalled, finishPublicYardSignItem, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 import { EntrySettings, publicNumbersFor, validateEntry } from '../src/twilio-entry';
 import { getSupabaseClient } from '../src/supabase';
@@ -204,7 +207,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
   const route = options.route ?? 'queue111';
   if (!publicNumbersFor(settings, route).length) throw Error('Requires an enabled public voice route');
   const channel = required('SLACK_CHANNEL_ID');
-  const queueExt = required(route === 'queue111' ? 'FIRST_QUEUE_EXTENSION' : 'MENU_EXTENSION');
+  const queueExt = route === 'yardSign' ? yardSign.extension : required(route === 'queue111' ? 'FIRST_QUEUE_EXTENSION' : 'MENU_EXTENSION');
   const store = suppliedStore ?? twilioStore();
   const { claim } = store;
   const boardToken = required('MONDAY_API_TOKEN');
@@ -222,7 +225,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
   const token = await zoomToken(options.zoom);
   const history = await readZoomHistory(token, dates[0], dates[dates.length - 1]);
   async function reserve(parentSid: string, zoomId: string, slackChannel: string, ts: string, observedItem: string | undefined,
-    caller: string, started: number, ended: number, status: 'ANSWERED' | 'ENDED', queue: QueueIdentity) {
+    caller: string, started: number, ended: number, status: 'ANSWERED' | 'ENDED' | 'MISSED', queue: QueueIdentity) {
     const data = { parentSid, zoomId, channel: slackChannel, ts };
     await claim('link-parent-' + parentSid, data);
     await claim('link-zoom-' + zoomId, data);
@@ -235,9 +238,15 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       updated_at_ms: Date.now(), last_event_ts_ms: ended, last_event_rank: 50 },
       { onConflict: 'call_id', ignoreDuplicates: true });
     if (inserted.error) throw Error('Could not reserve Zoom call in the existing workflow');
-    const adopt = db.from('rb_calls').update({ slack_parent_ts: ts }).eq('call_id', zoomId).is('slack_parent_ts', null);
-    const adopted = await (observedItem ? adopt.or('monday_item_id.is.null,monday_item_id.eq.' + observedItem) : adopt.is('monday_item_id', null));
-    if (adopted.error) throw Error('Could not attach Slack parent to Zoom call');
+    const before = await db.from('rb_calls').select('slack_parent_ts,monday_item_id').eq('call_id', zoomId).single();
+    if (before.error || (before.data.monday_item_id != null && String(before.data.monday_item_id) !== observedItem)) {
+      throw Error('Could not confirm Zoom call ownership');
+    }
+    if (before.data.slack_parent_ts == null) {
+      const adopt = db.from('rb_calls').update({ slack_parent_ts: ts }).eq('call_id', zoomId).is('slack_parent_ts', null);
+      const adopted = await (before.data.monday_item_id == null ? adopt.is('monday_item_id', null) : adopt.eq('monday_item_id', observedItem!));
+      if (adopted.error) throw Error('Could not attach Slack parent to Zoom call');
+    }
     const saved = await db.from('rb_calls').select('slack_parent_ts,monday_item_id').eq('call_id', zoomId).single();
     if (saved.error || saved.data.slack_parent_ts !== ts ||
         (saved.data.monday_item_id && String(saved.data.monday_item_id) !== observedItem)) {
@@ -278,6 +287,33 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       await claim('edit-' + parentSid, { parentSid, zoomId, itemId, channel, ts });
     },
     forwardedTo: (call: QueueArrival, bridge: string) => forwardedTo(token, call, bridge),
+    earlyYardItem: async (parent: string, alert: PostedAlert) => {
+      const receipt = await yardItemReceipt(parent);
+      if (!receipt && mode === '--apply') await enqueueYardItem({ kind: 'open-yard-sign-item', parent, ts: alert.ts!,
+        channel: alert.channel, caller: alert.caller!, name: alert.callerName, started: alert.initiated! });
+      return receipt;
+    },
+    yardSignOutcome: async (arrival: QueueArrival, landing: string) => {
+      const id = arrival.call_history_uuid || arrival.id;
+      if (!id) return;
+      const { completedOutcome } = await import('../src/queue-outcomes');
+      const path = await getJson<import('../src/queue-outcomes').CompletedPath>(
+        new URL('https://api.zoom.us/v2/phone/call_history/' + encodeURIComponent(id)), { headers: { authorization: 'Bearer ' + token } });
+      const result = completedOutcome({ call_id: arrival.call_id, forwarded_by_extension_number: yardSign.extension,
+        monday_item_id: '', created_at_ms: Date.parse(arrival.start_time!) }, arrival, path, Date.now(), landing);
+      if (!result) return;
+      const overflow = (path.call_elements ?? path.call_path ?? []).some(e =>
+        e.call_id === arrival.call_id && e.callee_ext_type === 'call_queue' && e.callee_ext_number === '8101');
+      return { status: result.status, overflow };
+    },
+    finishYardSign: async (zoomId: string, item: string, ts: string, ended: number, result: YardSignOutcome) => {
+      const saved = await getSupabaseClient().from('rb_calls').update({ status: result.status,
+        route_kind: result.overflow ? 'OVERFLOW' : 'MAIN', forwarded_by_name: yardSign.name,
+        forwarded_by_extension_number: yardSign.extension, last_event_rank: verifiedOutcomeRank, last_event_ts_ms: ended })
+        .eq('call_id', zoomId).eq('monday_item_id', item).eq('slack_parent_ts', ts).select('call_id').single();
+      if (saved.error || saved.data.call_id !== zoomId) throw Error('Yard Sign call ownership changed');
+      await finishPublicYardSignItem(boardToken, item, zoomId, yardSign.publicNumber, result.status, result.overflow);
+    },
     menuQueue: async (arrival: QueueArrival) => {
       const id = arrival.call_history_uuid || arrival.id;
       if (!id) throw Error('Menu history is unavailable');

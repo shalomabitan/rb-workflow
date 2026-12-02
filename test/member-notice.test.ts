@@ -53,6 +53,27 @@ it.each([true, false])('posts one canonical item and checks an answered member w
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ call_id: event.call_id, monday_item_id: '123' }));
 });
 
+it('holds the legacy item and Slack post when public Yard Sign first reports overflow', async () => {
+  vi.stubEnv('YARD_SIGN_LANDING', '+12125550130');
+  try {
+    const { createProcessorHandler } = await import('../src/processor');
+    vi.mocked(mightBeBridged).mockResolvedValue(true);
+    const insert = vi.fn(async () => ({ error: null }));
+    const database = { from: (table: string) => ({ insert, select: () => ({ eq: () => ({ single: () => table === 'rb_calls'
+      ? { data: null, error: { code: 'PGRST116' } } : { data: { name: 'Office Hours Overflow', route_kind: 'OVERFLOW', enabled: true } } }) }) }) };
+    const deps: ProcessorDependencies = { config: loadConfig(), supabase: database as unknown as ProcessorDependencies['supabase'],
+      mondayCreate: vi.fn(), mondayUpdateStatus: vi.fn(), slackPost: vi.fn(), lifxOff: vi.fn(), now: Date.now };
+    const event = { call_id: '50123', event_type: 'phone.callee_ringing', event_ts_ms: Date.now(), caller_phone_e164: '+12125550121',
+      forwarded_by_extension_type: 'callQueue', forwarded_by_extension_number: '8101' };
+    const result = await createProcessorHandler(deps)({ Records: [{ body: JSON.stringify(event),
+      attributes: { ApproximateReceiveCount: '1', SentTimestamp: String(event.event_ts_ms) } }] } as SQSEvent);
+    expect(result.batchItemFailures).toHaveLength(0);
+    expect(deferNotice).toHaveBeenCalledWith(expect.objectContaining({ call_id: event.call_id }), true);
+    expect(deps.mondayCreate).not.toHaveBeenCalled();
+    expect(deps.slackPost).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
+});
+
 describe('whole-call status for Radius and Yard Sign', () => {
   const now = Date.parse('2026-12-01T22:12:00Z');
   const started = now - 100_000;

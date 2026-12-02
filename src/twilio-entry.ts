@@ -1,4 +1,4 @@
-import { EntryRoute } from './incoming-alerts';
+import { EntryRoute, isEntryRoute, yardSign } from './incoming-alerts';
 
 type RoutingTable = Readonly<Record<string, EntryRoute>>;
 export interface EntrySettings {
@@ -10,7 +10,6 @@ export interface EntrySettings {
 }
 
 const phone = /^\+[1-9]\d{7,14}$/;
-const routes: EntryRoute[] = ['queue111', 'receptionist'];
 
 // Only routes explicitly enabled in this installation can receive calls.
 // Landing numbers must be outside the set being forwarded by Twilio.
@@ -20,7 +19,7 @@ export function validateEntry(settings: EntrySettings): void {
   if (settings.publicNumbers) {
     const owned = new Set<string>();
     for (const [route, numbers] of Object.entries(settings.publicNumbers)) {
-      if (!routes.includes(route as EntryRoute) || !Array.isArray(numbers) || !numbers.length ||
+      if (!isEntryRoute(route) || !Array.isArray(numbers) || !numbers.length ||
           active.filter(([, configured]) => configured === route).length !== 1) throw Error('Missing dedicated voice route');
       for (const number of numbers) {
         if (!phone.test(number) || owned.has(number) || settings.advertised[number] !== route) throw Error('Invalid public number assignment');
@@ -44,9 +43,13 @@ export function validateEntry(settings: EntrySettings): void {
       throw new Error('First-number rollout requires a single private queue bridge');
     }
   }
-  const used = new Set<EntryRoute>();
+  if (active.some(([, route]) => route === 'yardSign')) {
+    const numbers = settings.publicNumbers?.yardSign;
+    if (numbers?.length !== 1 || numbers[0] !== yardSign.publicNumber) throw Error('Yard Sign needs its dedicated public number');
+  }
+  const landingOwners = new Map<string, EntryRoute>();
   for (const [entry, route] of active) {
-    if (!phone.test(entry) || !routes.includes(route)) throw new Error('Invalid entry route');
+    if (!phone.test(entry) || !isEntryRoute(route)) throw new Error('Invalid entry route');
     const advertised = settings.advertised[entry];
     if (advertised && route !== advertised) throw new Error('Advertised number mapped to the wrong Zoom destination');
     const destination = settings.destinations[route];
@@ -54,10 +57,9 @@ export function validateEntry(settings: EntrySettings): void {
     if (Object.hasOwn(settings.ingress, destination)) throw new Error('Forwarding loop');
     const destinationOwner = settings.advertised[destination];
     if (destinationOwner && destinationOwner !== route) throw new Error('Landing number belongs to a different Zoom route');
-    used.add(route);
-  }
-  if (used.size > 1 && settings.destinations.queue111 === settings.destinations.receptionist) {
-    throw new Error('The queue and the main menu need distinct landing numbers');
+    const owner = landingOwners.get(destination);
+    if (owner && owner !== route) throw new Error('Voice routes need distinct Zoom landing numbers');
+    landingOwners.set(destination, route);
   }
 }
 

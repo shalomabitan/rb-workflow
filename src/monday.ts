@@ -160,6 +160,19 @@ export async function ensureNumberCalled(apiToken: string, itemId: string, zoomI
   if (Object.keys(changes).length) await changeMultipleColumnValues(apiToken, itemId, changes);
 }
 
+export async function finishPublicYardSignItem(token: string, item: string, zoomId: string, number: string,
+  status: 'MISSED' | 'ENDED', overflow: boolean) {
+  const before = await readRoutingValues(token, item);
+  const called = (before.number || '').replace(/\D/g, '');
+  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) || before.source !== 'Yard Sign' ||
+      (called && ![number.slice(1), number.slice(2)].includes(called))) {
+    throw Error('Cannot verify public Yard Sign board item');
+  }
+  await changeMultipleColumnValues(token, item, { [MONDAY_COLUMNS.ZOOM_CALL_ID]: zoomId,
+    [MONDAY_COLUMNS.NUMBER_CALLED]: { phone: number, countryShortName: 'US' }, [MONDAY_COLUMNS.SOURCE]: 'Yard Sign',
+    [MONDAY_COLUMNS.CALL_STATUS]: { label: status }, [MONDAY_COLUMNS.CALL_QUEUE]: { label: overflow ? 'OVERFLOW' : 'MAIN' } });
+}
+
 export async function linkPrivateYardSignItem(token: string, itemId: string, zoomId: string,
   status: 'MISSED' | 'ENDED', overflow: boolean) {
   const before = await readRoutingValues(token, itemId);
@@ -214,7 +227,9 @@ export async function createMondayItem(
 
   // Build column values JSON
   const columnValues: Record<string, unknown> = {
-    [MONDAY_COLUMNS.CALLER_PHONE]: { phone: input.callerPhone, countryShortName: 'US' },
+    ...(!privateParent || /^\+[1-9]\d{7,14}$/.test(input.callerPhone) ? {
+      [MONDAY_COLUMNS.CALLER_PHONE]: { phone: input.callerPhone, countryShortName: 'US' },
+    } : {}),
     [MONDAY_COLUMNS.INCOMING_DATE]: { date: input.incomingDateIso.split('T')[0], time: input.incomingDateIso.split('T')[1]?.substring(0, 8) },
     [MONDAY_COLUMNS.CALL_STATUS]: { index: parseInt(STATUS_LABELS[input.callStatus], 10) },
     ...(input.zoomCallId ? { [MONDAY_COLUMNS.ZOOM_CALL_ID]: input.zoomCallId } : {}),
