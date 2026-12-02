@@ -4,9 +4,29 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ProcessorDependencies } from '../src/processor';
 import { loadConfig, NormalizedEvent } from '../src/types';
 import { deferNotice, mightBeBridged } from '../src/bridge-notices';
+import { holdPrivateNotice } from '../src/yard-sign-store';
+vi.mock('../src/yard-sign-store', () => ({ holdPrivateNotice: vi.fn() }));
 vi.mock('../src/bridge-notices', () => ({ mightBeBridged: vi.fn(), deferNotice: vi.fn() }));
 vi.mock('../src/supabase', () => ({ getSupabaseClient: () => ({}) }));
 afterEach(() => vi.clearAllMocks());
+
+it('preserves the real Zoom call ID without publishing a second item or parent when overflow is its first event', async () => {
+  const { createProcessorHandler } = await import('../src/processor');
+  const insert = vi.fn(async () => ({error:null}));
+  const database = { from: (table:string) => ({insert,select:()=>({eq:()=>({single:()=>table==='rb_calls' ?
+    {data:null,error:{code:'PGRST116'}} : {data:{name:'Office Hours Overflow',route_kind:'OVERFLOW',enabled:true},error:null}})})}) };
+  const deps:ProcessorDependencies={config:loadConfig(),supabase:database as unknown as ProcessorDependencies['supabase'],
+    mondayCreate:vi.fn(),mondayUpdateStatus:vi.fn(),slackPost:vi.fn(),lifxOff:vi.fn(),now:Date.now};
+  vi.mocked(holdPrivateNotice).mockResolvedValueOnce(true);
+  const event={call_id:'34001123',event_id:'overflow',event_type:'phone.callee_ringing',event_ts_ms:Date.now(),
+    caller_phone_e164:'+18057931506',forwarded_by_extension_type:'callQueue',forwarded_by_extension_number:'8101'};
+  const result=await createProcessorHandler(deps)({Records:[{body:JSON.stringify(event),
+    attributes:{SentTimestamp:String(event.event_ts_ms),ApproximateReceiveCount:'1'}}]} as SQSEvent);
+  expect(result.batchItemFailures).toEqual([]);
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({call_id:event.call_id}));
+  expect(deps.mondayCreate).not.toHaveBeenCalled();
+  expect(deps.slackPost).not.toHaveBeenCalled();
+});
 
 it.each([true, false])('posts one canonical item and checks an answered member webhook for early notice ownership (%s)', async bridge => {
   const { createProcessorHandler } = await import('../src/processor');

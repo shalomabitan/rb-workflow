@@ -19,6 +19,7 @@ import { createMondayItem, updateMondayItemStatus, getMondayItemUrl, MondayItemI
 import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { mightBeBridged, deferNotice } from './bridge-notices';
+import { holdPrivateNotice } from './yard-sign-store';
 import { turnBulbOff } from './lifx';
 
 // ===================
@@ -368,8 +369,9 @@ async function processEvent(
   const queueName = classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name);
 
   // The early alert and its board item share one owner for this dedicated number.
-  const bridgeOwnsAlert = !!event.callee_phone_e164 &&
-    [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164);
+  const bridgeOwnsAlert = (!!event.callee_phone_e164 &&
+    [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164)) ||
+    (isNewCall && await holdPrivateNotice(event));
 
   const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
   if (reviewNotice) await deferNotice(event);
