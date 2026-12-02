@@ -124,6 +124,7 @@ functions:
     memorySize: 512
     role: FirstNumberLinkRole
     environment:
+      EVENTS_QUEUE_URL: !Ref EventsQueue
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       FIRST_NUMBER_STAGE: ${sls:stage}
       ZOOM_WEBHOOK_SECRET: ''
@@ -132,6 +133,11 @@ functions:
       - schedule:
           rate: rate(2 minutes)
           enabled: ${self:custom.firstNumberEnabled.${sls:stage}}
+      - schedule:
+          rate: rate(2 minutes)
+          enabled: ${self:custom.firstNumberEnabled.${sls:stage}}
+          input:
+            job: finish-marketing-calls
 
   dlqAlert:
     handler: src/dlq-alert.handler
@@ -208,6 +214,9 @@ resources:
                 - Effect: Allow
                   Action: [dynamodb:Query, dynamodb:UpdateItem, dynamodb:DeleteItem]
                   Resource: !GetAtt BridgeNoticeTable.Arn
+                - Effect: Allow
+                  Action: sqs:SendMessage
+                  Resource: !GetAtt EventsQueue.Arn
 
     # SQS: Dead Letter Queue
     EventsDLQ:

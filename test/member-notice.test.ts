@@ -1,4 +1,5 @@
 import type { SQSEvent } from 'aws-lambda';
+import { describe } from 'vitest';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ProcessorDependencies } from '../src/processor';
 import { loadConfig, NormalizedEvent } from '../src/types';
@@ -30,4 +31,87 @@ it.each([true, false])('posts one canonical item and checks an answered member w
   expect(deferNotice).toHaveBeenCalledTimes(bridge ? 1 : 0);
   expect(deps.slackPost).toHaveBeenCalledTimes(bridge ? 0 : 1);
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ call_id: event.call_id, monday_item_id: '123' }));
+});
+
+describe('whole-call status for Radius and Yard Sign', () => {
+  const now = Date.parse('2026-12-01T22:12:00Z');
+  const started = now - 100_000;
+  const ended = now - 40_000;
+  const origin = (queue: string) => ({
+    call_id: '7714461425161764763', monday_item_id: '77', forwarded_by_extension_number: queue, created_at_ms: started,
+  });
+  function history(queue: string, result: string) {
+    return { call_id: origin(queue).call_id, direction: 'inbound', callee_ext_number: queue,
+      callee_ext_type: 'call_queue', callee_did_number: queue === '8003' ? '+18449228339' : '+19093590134',
+      start_time: new Date(started).toISOString(), end_time: new Date(ended).toISOString(), call_result: result };
+  }
+
+  it.each(['8010', '8003'])('waits for completed original queue history on %s', async queue => {
+    const { completedOutcome } = await import('../src/queue-outcomes');
+    const call = origin(queue), row = history(queue, 'abandoned');
+    const detail = { ...row, call_elements: [{ call_id: call.call_id, end_time: row.end_time, result: 'rejected', callee_ext_type: 'user' }] };
+    expect(completedOutcome(call, row, detail, now)?.status).toBe('MISSED');
+    expect(completedOutcome(call, row, { ...detail, call_result: undefined }, now)?.status).toBe('MISSED');
+    expect(completedOutcome(call, row, { ...detail, call_elements: [{ ...detail.call_elements[0], end_time: undefined }] }, now)).toBeUndefined();
+    expect(completedOutcome(call, row, { ...detail, end_time: undefined }, now)).toBeUndefined();
+    expect(completedOutcome(call, row, { ...detail, call_id: 'different' }, now)).toBeUndefined();
+    expect(completedOutcome(call, row, { ...detail, callee_ext_number: '8101' }, now)).toBeUndefined();
+    expect(completedOutcome(call, row, { ...detail, callee_did_number: '+18778528339' }, now)).toBeUndefined();
+    const overflow = history(queue, 'overflowed');
+    expect(completedOutcome(call, overflow, { ...detail, ...overflow }, now)).toBeUndefined();
+    const answered = { ...detail, call_elements: [...detail.call_elements,
+      { call_id: call.call_id, end_time: row.end_time, result: 'answered', callee_ext_type: 'pstn' }] };
+    expect(completedOutcome(call, row, answered, now)?.status).toBe('ENDED');
+  });
+
+  it.each([['8010', 'MISSED'], ['8003', 'MISSED'], ['8010', 'ENDED'], ['8003', 'ENDED']])(
+    'keeps one item through member misses and overflow on %s until %s', async (queue, finalStatus) => {
+    const { createProcessorHandler } = await import('../src/processor');
+    const call = origin(queue);
+    const row: Record<string, unknown> = { ...call, slack_parent_ts: '1.99', status: 'RINGING',
+      route_kind: 'MAIN', last_event_ts_ms: started, last_event_rank: 10 };
+    const table = (name: string) => ({
+      select: () => ({ eq: (_field: string, value: string) => ({ single: async () => ({ data:
+        name === 'rb_calls' ? row : { name: value, route_kind: value === '8101' ? 'OVERFLOW' : 'MAIN', enabled: true },
+        error: null }) }) }),
+      update: (values: object) => ({ eq: async () => { Object.assign(row, values); return { error: null }; } }),
+    });
+    const deps: ProcessorDependencies = { config: loadConfig(), supabase: { from: table } as unknown as ProcessorDependencies['supabase'],
+      mondayCreate: vi.fn(), mondayUpdateStatus: vi.fn(), slackPost: vi.fn(async () => ({ ok: true })), lifxOff: vi.fn(async () => {}),
+      now: () => now };
+    const handle = createProcessorHandler(deps);
+    async function deliver(body: object) {
+      const event = { Records: [{ body: JSON.stringify(body), attributes: { SentTimestamp: String(now),
+        ApproximateReceiveCount: '1' } }] } as SQSEvent;
+      return handle(event);
+    }
+    const member = (event_type: string, time: number, ext: string) => ({ event_type, event_id: 'e-' + time,
+      call_id: call.call_id, event_ts_ms: time, callee_extension_type: 'user',
+      forwarded_by_extension_number: ext, forwarded_by_extension_type: 'callQueue' });
+    await deliver(member('phone.callee_missed', started + 4000, queue));
+    await deliver(member('phone.callee_ended', started + 5000, queue));
+    await deliver(member('phone.callee_ringing', started + 32_000, '8101'));
+    await deliver(member('phone.callee_missed', started + 35_000, '8101'));
+    expect(row.status).toBe('RINGING');
+    expect(deps.mondayUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(deps.mondayUpdateStatus).toHaveBeenCalledWith('77', 'RINGING', 'OVERFLOW');
+    expect(deps.slackPost).not.toHaveBeenCalled();
+    if (finalStatus === 'ENDED') {
+      await deliver(member('phone.callee_answered', started + 36_000, '8101'));
+      await deliver(member('phone.callee_missed', started + 37_000, '8101'));
+      expect(row.status).toBe('ANSWERED');
+    }
+    const messagesBeforeFinal = vi.mocked(deps.slackPost).mock.calls.length;
+    const outcome = { kind: 'verified-queue-outcome', call_id: call.call_id, queue, item: '77', ended, status: 'MISSED' };
+    vi.mocked(deps.mondayUpdateStatus).mockRejectedValueOnce(Error('temporary Monday error'));
+    expect((await deliver(outcome)).batchItemFailures).toHaveLength(1);
+    expect(row.status).toBe(finalStatus === 'ENDED' ? 'ANSWERED' : 'RINGING');
+    expect((await deliver(outcome)).batchItemFailures).toEqual([]);
+    await deliver(outcome);
+    await deliver(member('phone.callee_ringing', now + 100, '8101'));
+    expect(row.status).toBe(finalStatus);
+    expect(deps.mondayCreate).not.toHaveBeenCalled();
+    expect(deps.slackPost).toHaveBeenCalledTimes(messagesBeforeFinal + 1);
+    expect(deps.mondayUpdateStatus).toHaveBeenLastCalledWith('77', finalStatus);
+  });
 });

@@ -2,6 +2,7 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm';
 import twilio from 'twilio';
 import { endBridge, rememberBridge } from './bridge-notices';
+import { enqueueFinishedQueueCalls } from './queue-outcomes';
 import { releaseUnrelatedNotices } from './deferred-alert';
 import { EntryRoute } from './incoming-alerts';
 import { EntrySettings, incomingTwiml, publicNumbersFor, validateEntry } from './twilio-entry';
@@ -89,8 +90,12 @@ export async function voice(event: APIGatewayProxyEventV2) {
   return { statusCode: 204 };
 }
 
-export async function link() {
+export async function link(event?: { job?: string }) {
   const config = await configuration(true);
+  if (event?.job === 'finish-marketing-calls') {
+    await enqueueFinishedQueueCalls(config.zoom!);
+    return;
+  }
   const { auth, route } = config;
   Object.assign(process.env, { ENTRY_SETTINGS: JSON.stringify(route.settings), FIRST_QUEUE_EXTENSION: route.queueExt,
     TWILIO_ACCOUNT_SID: auth.account, TWILIO_API_KEY: auth.account, TWILIO_API_SECRET: auth.token,

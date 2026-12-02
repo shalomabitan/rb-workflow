@@ -2,7 +2,7 @@ import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { createHmac, createHash } from 'crypto';
 import parsePhoneNumber, { CountryCode } from 'libphonenumber-js';
-import { ZoomPayload, NormalizedEvent, loadConfig, Config, CallHistoryPayload, EVENT_RANKS } from './types';
+import { ZoomPayload, NormalizedEvent, loadConfig, Config, CallHistoryPayload, EVENT_RANKS, needsVerifiedOutcome } from './types';
 import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { updateMondayCallSummary, CallSummary, STATUS_LABELS } from './monday';
 import { lightBulbRed, turnBulbOff } from './lifx';
@@ -195,11 +195,15 @@ async function pushCallSummaryToMonday(
       .eq('call_id', callId),
     supabase
       .from('rb_calls')
-      .select('monday_item_id, status')
+      .select('monday_item_id, status, forwarded_by_extension_number')
       .eq('call_id', callId)
       .maybeSingle(),
   ]);
 
+  if (callResult.error) throw callResult.error;
+  if (needsVerifiedOutcome(callResult.data?.forwarded_by_extension_number)) {
+    return { updated: false, error: 'Waiting for the whole queue call outcome' };
+  }
   if (logsResult.error) {
     return { updated: false, error: `Supabase query error: ${logsResult.error.message}` };
   }
