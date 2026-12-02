@@ -160,6 +160,20 @@ export async function ensureNumberCalled(apiToken: string, itemId: string, zoomI
   if (Object.keys(changes).length) await changeMultipleColumnValues(apiToken, itemId, changes);
 }
 
+export async function linkPrivateYardSignItem(token: string, itemId: string, zoomId: string,
+  status: 'MISSED' | 'ENDED', overflow: boolean) {
+  const before = await readRoutingValues(token, itemId);
+  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) ||
+      before.source !== 'Yard Sign' || !['18057931506', '8057931506'].includes((before.number || '').replace(/\D/g, ''))) {
+    throw Error('Conflicting private Yard Sign item');
+  }
+  await changeMultipleColumnValues(token, itemId, {
+    [MONDAY_COLUMNS.ZOOM_CALL_ID]: zoomId,
+    [MONDAY_COLUMNS.CALL_STATUS]: { label: status },
+    [MONDAY_COLUMNS.CALL_QUEUE]: { label: overflow ? 'OVERFLOW' : 'MAIN' },
+  });
+}
+
 export async function updateMondayItemStatus(
   apiToken: string,
   itemId: string,
@@ -189,8 +203,13 @@ export async function updateMondayItemStatus(
 
 export async function createMondayItem(
   apiToken: string,
-  input: MondayItemInput
+  input: MondayItemInput,
+  privateParent?: string
 ): Promise<string> {
+  if (privateParent && (!/^CA[0-9a-f]{32}$/i.test(privateParent) || input.zoomCallId)) {
+    throw Error('Invalid provisional call identity');
+  }
+  if (!privateParent && !input.zoomCallId) throw Error('Missing Zoom call identity');
   const itemName = input.callerPhone;
 
   // Build column values JSON
@@ -198,7 +217,7 @@ export async function createMondayItem(
     [MONDAY_COLUMNS.CALLER_PHONE]: { phone: input.callerPhone, countryShortName: 'US' },
     [MONDAY_COLUMNS.INCOMING_DATE]: { date: input.incomingDateIso.split('T')[0], time: input.incomingDateIso.split('T')[1]?.substring(0, 8) },
     [MONDAY_COLUMNS.CALL_STATUS]: { index: parseInt(STATUS_LABELS[input.callStatus], 10) },
-    [MONDAY_COLUMNS.ZOOM_CALL_ID]: input.zoomCallId,
+    ...(input.zoomCallId ? { [MONDAY_COLUMNS.ZOOM_CALL_ID]: input.zoomCallId } : {}),
   };
 
   if (input.callQueue) columnValues[MONDAY_COLUMNS.CALL_QUEUE] = { index: parseInt(QUEUE_LABELS[input.callQueue], 10) };
@@ -224,7 +243,7 @@ export async function createMondayItem(
     headers: {
       'Content-Type': 'application/json',
       Authorization: apiToken,
-      'Idempotency-Key': 'incoming-' + MONDAY_BOARD_ID + '-' + input.zoomCallId,
+      'Idempotency-Key': 'incoming-' + MONDAY_BOARD_ID + '-' + (privateParent || input.zoomCallId),
     },
     body: JSON.stringify({
       query,

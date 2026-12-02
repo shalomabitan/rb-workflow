@@ -81,6 +81,7 @@ functions:
   processor:
     handler: src/processor.handler
     environment:
+      YARD_SIGN_PILOT: ${sls:stage}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       MENU_LANDING: ${ssm:/zoom-workflow/first-number/menu-landing, ''}
       FIRST_NUMBER_LANDING: ${ssm:/zoom-workflow/first-number/landing, ''}
@@ -139,6 +140,23 @@ functions:
           input:
             job: finish-marketing-calls
 
+  yardSignPilot:
+    handler: src/yard-sign-pilot.handler
+    timeout: 90
+    memorySize: 512
+    role: YardSignPilotRole
+    environment:
+      YARD_SIGN_PILOT: ${sls:stage}
+      YARD_SIGN_CALLER_HASH: ${ssm:/zoom-workflow/yard-sign/allowed-caller-hash, ''}
+      BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
+      ZOOM_WEBHOOK_SECRET: ''
+      LIFX_TOKEN: ''
+    events:
+      - schedule:
+          rate: rate(2 minutes)
+          enabled: ${self:custom.firstNumberEnabled.${sls:stage}}
+          input: { action: review }
+
   dlqAlert:
     handler: src/dlq-alert.handler
     timeout: 10
@@ -149,7 +167,41 @@ functions:
           batchSize: 1
 
 resources:
+  Conditions:
+    RealYardSignPilot: !Equals ['${sls:stage}', 'prod']
   Resources:
+    YardSignPilotPermission:
+      Type: AWS::Lambda::Permission
+      Condition: RealYardSignPilot
+      Properties:
+        Action: lambda:InvokeFunction
+        FunctionName: !GetAtt YardSignPilotLambdaFunction.Arn
+        Principal: arn:aws:iam::488762301321:role/rb-805-private-voice-pilot-Role-0Y6zHnaZieE7
+    YardSignPilotRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal: { Service: lambda.amazonaws.com }
+              Action: sts:AssumeRole
+        ManagedPolicyArns:
+          - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        Policies:
+          - PolicyName: PrivateYardSignRecords
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: [dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem]
+                  Resource: !GetAtt BridgeNoticeTable.Arn
+                  Condition:
+                    'ForAllValues:StringEquals':
+                      'dynamodb:LeadingKeys': [yard-sign/run, yard-sign/held]
+                - Effect: Allow
+                  Action: ssm:GetParameters
+                  Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/zoom-workflow/first-number/zoom-call-history'
     BridgeNoticeTable:
       Type: AWS::DynamoDB::Table
       Properties:
