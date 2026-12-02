@@ -35,12 +35,19 @@ async function dbRow(id: string) {
   if (read.error) throw Error('Cannot read private call ownership');
   return read.data;
 }
-async function bind(id: string, item: string, ts: string, fields: Record<string, unknown>) {
-  const db = getSupabaseClient();
-  const result = await db.from('rb_calls').update({ ...fields, monday_item_id: item, slack_parent_ts: ts })
-    .eq('call_id', id).or('monday_item_id.is.null,monday_item_id.eq.' + item)
-    .or('slack_parent_ts.is.null,slack_parent_ts.eq.' + ts).select('call_id').maybeSingle();
-  if (result.error || !result.data) throw Error('Conflicting private call ownership');
+export async function bindPrivateCall(id: string, item: string, ts: string, fields: Record<string, unknown>) {
+  const owner = await dbRow(id);
+  if (!owner || (owner.monday_item_id != null && String(owner.monday_item_id) !== item) ||
+      (owner.slack_parent_ts != null && owner.slack_parent_ts !== ts)) throw Error('Conflicting private call ownership');
+
+  // Match both values as read so a concurrent owner cannot be overwritten.
+  let update = getSupabaseClient().from('rb_calls').update({ ...fields, monday_item_id: item, slack_parent_ts: ts })
+    .eq('call_id', id);
+  update = owner.monday_item_id == null ? update.is('monday_item_id', null) : update.eq('monday_item_id', item);
+  update = owner.slack_parent_ts == null ? update.is('slack_parent_ts', null) : update.eq('slack_parent_ts', ts);
+  const result = await update.select('call_id').maybeSingle();
+  if (result.error) throw Error('Could not link private call: ' + result.error.code);
+  if (!result.data) throw Error('Private call ownership changed during update');
 }
 async function finish(run: PilotRun, arrival: QueueArrival, token: string, receipt: {item: string; ts: string}) {
   const uuid = arrival.call_history_uuid || arrival.id;
@@ -70,7 +77,7 @@ async function finish(run: PilotRun, arrival: QueueArrival, token: string, recei
       ...fields, monday_item_id: receipt.item, slack_parent_ts: receipt.ts }, { onConflict: 'call_id', ignoreDuplicates: true });
     if (inserted.error) throw Error('Could not reserve verified private Zoom call');
   }
-  await bind(id, receipt.item, receipt.ts, fields);
+  await bindPrivateCall(id, receipt.item, receipt.ts, fields);
   await linkPrivateYardSignItem(process.env.MONDAY_API_TOKEN!, receipt.item, id, outcome.status, overflow);
   await setReceipt('run', run.id, 'done', 'yes');
 }
@@ -90,7 +97,7 @@ async function releaseOther(c: HeldCall) {
     incomingDateIso: new Date(c.event.event_ts_ms).toISOString() };
   const receipt = await deliverPair('held', c, input, input.source!, kind);
   if (!receipt) return;
-  await bind(c.id, receipt.item, receipt.ts, {});
+  await bindPrivateCall(c.id, receipt.item, receipt.ts, {});
   await setReceipt('held', c.id, 'done', 'released');
 }
 async function review() {
