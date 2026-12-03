@@ -75,6 +75,14 @@ it.each(['YARD_SIGN_LANDING', 'TRUCK_LANDING'])('holds the legacy item and Slack
 });
 
 describe('whole-call status for Radius and Yard Sign', () => {
+  it('recognizes Truck after-hours overflow only on the original call path', async () => {
+    const { reachedQueueOverflow } = await import('../src/queue-outcomes');
+    const leg = { call_id: '42', callee_ext_type: 'auto_receptionist', callee_ext_number: '9003' };
+    const path = { call_id: '42', call_elements: [leg] };
+    expect(reachedQueueOverflow('42', path, true)).toBe(true);
+    expect(reachedQueueOverflow('99', path, true)).toBe(false);
+    expect(reachedQueueOverflow('42', path, false)).toBe(false);
+  });
   const now = Date.parse('2026-12-01T22:12:00Z');
   const started = now - 100_000;
   const ended = now - 40_000;

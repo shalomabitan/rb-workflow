@@ -24,6 +24,12 @@ export interface CompletedPath extends QueueArrival {
   call_path?: PathLeg[];
 }
 
+export function reachedQueueOverflow(callId: string, path: CompletedPath, includeAfterHours: boolean): boolean {
+  return (path.call_elements ?? path.call_path ?? []).some(leg => leg.call_id === callId &&
+    ((leg.callee_ext_type === 'call_queue' && leg.callee_ext_number === '8101') ||
+      (includeAfterHours && leg.callee_ext_type === 'auto_receptionist' && leg.callee_ext_number === '9003')));
+}
+
 const publicNumbers: Record<string, string[]> = {
   '8010': ['+19093590134', '+18442028339'],
   '8003': ['+18449228339'],
