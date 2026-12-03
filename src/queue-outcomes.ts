@@ -27,22 +27,23 @@ export interface CompletedPath extends QueueArrival {
 const publicNumbers: Record<string, string[]> = {
   '8010': ['+19093590134', '+18442028339'],
   '8003': ['+18449228339'],
+  '8013': ['+18668528339'],
 };
 const answered = new Set(['answered', 'accepted', 'connected', 'call_connected', 'picked_up']);
 const unanswered = new Set(['missed', 'abandoned', 'no_answer', 'ring_timeout', 'rejected', 'busy',
   'voicemail', 'canceled', 'cancelled', 'unconnected', 'call_failed']);
 
-function matchesOrigin(call: PendingCall, row: QueueArrival, yardLanding?: string) {
+function matchesOrigin(call: PendingCall, row: QueueArrival, landing?: { extension: string; number: string }) {
   const queue = call.forwarded_by_extension_number;
   return needsVerifiedOutcome(queue) && row.call_id === call.call_id && row.direction === 'inbound' &&
     row.callee_ext_type === 'call_queue' && row.callee_ext_number === queue &&
     (publicNumbers[queue].includes(row.callee_did_number || '') ||
-      (queue === '8003' && !!yardLanding && row.callee_did_number === yardLanding));
+      (landing?.extension === queue && row.callee_did_number === landing.number));
 }
 
-export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number, yardLanding?: string):
+export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number, landing?: { extension: string; number: string }):
     VerifiedQueueOutcome | undefined {
-  if (!matchesOrigin(call, row, yardLanding) || !matchesOrigin(call, path, yardLanding) ||
+  if (!matchesOrigin(call, row, landing) || !matchesOrigin(call, path, landing) ||
       path.callee_did_number !== row.callee_did_number) return;
   const ended = Date.parse(path.end_time || '');
   const started = Date.parse(path.start_time || '');

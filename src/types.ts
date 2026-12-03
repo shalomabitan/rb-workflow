@@ -186,7 +186,7 @@ export const EVENT_RANKS: Record<string, number> = {
 };
 
 // These queues ring several extensions and can then ring a shared overflow queue.
-export const verifiedOutcomeQueues = ['8010', '8003'];
+export const verifiedOutcomeQueues = ['8010', '8003', '8013'];
 export const verifiedOutcomeRank = 60;
 
 export function needsVerifiedOutcome(extension?: string): boolean {
