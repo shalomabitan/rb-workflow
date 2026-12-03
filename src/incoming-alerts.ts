@@ -2,7 +2,14 @@ import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { getMondayItemUrl } from './monday';
 import { formatNewCallMessage, updateSlackMessage } from './slack';
 
-export type EntryRoute = 'queue111' | 'receptionist';
+export const entryRoutes = ['queue111', 'receptionist', 'yardSign'] as const;
+export type EntryRoute = typeof entryRoutes[number];
+
+export function isEntryRoute(value: unknown): value is EntryRoute {
+  return entryRoutes.some(route => route === value);
+}
+
+export const yardSign = { publicNumber: '+18449228339', extension: '8003', name: 'Yard Sign' } as const;
 export interface IncomingCall {
   route: EntryRoute;
   callerNumber?: string;
@@ -21,6 +28,7 @@ export function incomingMessage(call: IncomingCall): string {
   const name = call.callerName ? slackText(call.callerName) : undefined;
   const phone = slackText(call.callerNumber || 'Unknown');
   const itemUrl = call.mondayItemId ? getMondayItemUrl(call.mondayItemId) : undefined;
+  if (call.route === 'yardSign') return formatNewCallMessage(phone, name, yardSign.name, 'MAIN', itemUrl);
   if (isPostcardNumber(call.verifiedNumberCalled)) {
     return formatNewCallMessage(phone, name, '111', 'MAIN', itemUrl);
   }

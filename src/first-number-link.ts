@@ -1,7 +1,8 @@
-import { EntryRoute, incomingMessage } from './incoming-alerts';
+import { EntryRoute, incomingMessage, yardSign } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
 import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { MondayItemInput } from './monday';
+import type { YardItemReceipt } from './public-yard-item';
 
 export interface BridgeLeg {
   parentSid: string;
@@ -45,22 +46,27 @@ const sid = /^CA[0-9a-f]{32}$/i;
 
 // Both providers round call start times to seconds. Test calls reached the dedicated
 // destination between one second before and five seconds after Twilio's dial event.
-function couldBeSameCall(leg: BridgeLeg, row: QueueArrival): boolean {
+function sameCaller(caller: string, zoomCaller: string | undefined, allowWithheld: boolean) {
+  if (phone.test(caller)) return caller === zoomCaller;
+  const withheld = /^(anonymous|restricted|private|unknown|unavailable|blocked)$/i;
+  return allowWithheld && withheld.test(caller) && (!zoomCaller || withheld.test(zoomCaller));
+}
+function couldBeSameCall(leg: BridgeLeg, row: QueueArrival, allowWithheld = false): boolean {
   const delta = Date.parse(row.start_time || '') - leg.initiated;
-  return row.caller_did_number === leg.caller && row.callee_did_number === leg.landing &&
+  return sameCaller(leg.caller, row.caller_did_number, allowWithheld) && row.callee_did_number === leg.landing &&
     delta >= -1000 && delta <= 5000;
 }
 
 export function matchQueueArrival(leg: BridgeLeg, allLegs: BridgeLeg[], history: QueueArrival[],
-  landing: string, queueExt: string, entryType = 'call_queue'): string | undefined {
-  if (!sid.test(leg.parentSid) || !sid.test(leg.childSid) || !phone.test(leg.caller) ||
+  landing: string, queueExt: string, entryType = 'call_queue', allowWithheld = false): string | undefined {
+  if (!sid.test(leg.parentSid) || !sid.test(leg.childSid) || (!allowWithheld && !phone.test(leg.caller)) ||
       leg.landing !== landing || !phone.test(landing)) return;
   const arrivals = history.filter(row => row.direction === 'inbound' && row.callee_ext_type === entryType &&
-    row.callee_ext_number === queueExt && couldBeSameCall(leg, row));
+    row.callee_ext_number === queueExt && couldBeSameCall(leg, row, allowWithheld));
   const ids = new Set(arrivals.map(row => row.call_id));
   if (ids.size !== 1 || !/^\d+$/.test(arrivals[0]?.call_id || '')) return;
   // Include competing Twilio legs even when their early Slack post failed.
-  const others = allLegs.filter(other => arrivals.some(row => couldBeSameCall(other, row)));
+  const others = allLegs.filter(other => arrivals.some(row => couldBeSameCall(other, row, allowWithheld)));
   if (!others.some(other => other.parentSid === leg.parentSid && other.childSid === leg.childSid) ||
       others.some(other => other.parentSid !== leg.parentSid || other.childSid !== leg.childSid) ||
       allLegs.some(other => other.parentSid === leg.parentSid && other.childSid !== leg.childSid)) return;
@@ -74,7 +80,11 @@ export interface OriginalMessage {
 }
 
 export interface QueueIdentity { name: string; kind: string; extension?: string }
+export interface YardSignOutcome { status: 'MISSED' | 'ENDED'; overflow: boolean }
 interface LinkServices {
+  yardSignOutcome?(call: QueueArrival, landing: string): Promise<YardSignOutcome | undefined>;
+  earlyYardItem?(parent: string, alert: PostedAlert): Promise<YardItemReceipt | undefined>;
+  finishYardSign?(zoomId: string, item: string, ts: string, ended: number, result: YardSignOutcome): Promise<void>;
   menuQueue?(call: QueueArrival): Promise<QueueIdentity | undefined>;
   itemForZoomCall(id: string): Promise<string | undefined>;
   workflowOwner(id: string): Promise<{ slack_parent_ts?: string | null; monday_item_id?: string | null } | null>;
@@ -84,7 +94,7 @@ interface LinkServices {
   recordEdit(parentSid: string, zoomId: string, item: string, channel: string, ts: string): Promise<void>;
   forwardedTo(call: QueueArrival, bridge: string): Promise<boolean>;
   reserve(parentSid: string, zoomId: string, channel: string, ts: string, observedItem: string | undefined,
-    caller: string, started: number, ended: number, status: 'ANSWERED' | 'ENDED', queue: QueueIdentity): Promise<void>;
+    caller: string, started: number, ended: number, status: 'ANSWERED' | 'ENDED' | 'MISSED', queue: QueueIdentity): Promise<void>;
   createOnce(parentSid: string, input: MondayItemInput): Promise<string | undefined>;
   ensureNumberCalled?(item: string, zoomId: string, number: string): Promise<void>;
   bindItem(parentSid: string, zoomId: string, item: string): Promise<void>;
@@ -103,10 +113,10 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       alert.caller !== leg.caller || alert.landing !== leg.landing ||
       !Number.isFinite(alert.initiated) || Math.abs(alert.initiated! - leg.initiated) > 2000) return 'unverified-alert';
   const entryType = route === 'receptionist' ? 'auto_receptionist' : 'call_queue';
-  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType);
+  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType, route === 'yardSign');
   if (!zoomId) return 'unresolved-call';
   const arrival = history.find(row => row.call_id === zoomId && row.direction === 'inbound' &&
-    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row))!;
+    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row, route === 'yardSign'))!;
   const ended = Date.parse(arrival.end_time || '');
   if (!Number.isFinite(ended) || ended < Date.parse(arrival.start_time!)) return 'awaiting-history';
   // The Zoom-hosted public number is a separate PSTN leg. Someone dialing the
@@ -114,7 +124,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const possibleOrigin = (other: BridgeLeg, row: QueueArrival) => {
     const elapsed = other.initiated - Date.parse(row.start_time || '');
     return row.direction === 'inbound' && publicNumbers.includes(row.callee_did_number || '') &&
-      row.caller_did_number === other.caller && elapsed >= -1000 && elapsed <= 15000;
+      sameCaller(other.caller, row.caller_did_number, route === 'yardSign') && elapsed >= -1000 && elapsed <= 15000;
   };
   const origins = history.filter(row => possibleOrigin(leg, row));
   const origin = origins[0];
@@ -142,14 +152,29 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   }
   if (route === 'receptionist' && !services.menuQueue) throw Error('Missing menu history reader');
   const postcard = isPostcardNumber(origin.callee_did_number);
-  const routedQueue = route === 'queue111'
-    ? { name: 'Main', kind: 'MAIN', extension: queueExt }
-    : await services.menuQueue!(arrival);
+  let yardOutcome: YardSignOutcome | undefined;
+  let routedQueue: QueueIdentity | undefined;
+  if (route === 'yardSign') {
+    if (queueExt !== yardSign.extension || origin.callee_did_number !== yardSign.publicNumber ||
+        !services.yardSignOutcome || !services.finishYardSign) throw Error('Incomplete Yard Sign configuration');
+    yardOutcome = await services.yardSignOutcome(arrival, leg.landing);
+    if (!yardOutcome) return 'awaiting-history';
+    routedQueue = { name: yardSign.name, kind: 'MAIN', extension: yardSign.extension };
+  } else {
+    routedQueue = route === 'queue111' ? { name: 'Main', kind: 'MAIN', extension: queueExt } : await services.menuQueue!(arrival);
+  }
   const firstQueue = routedQueue && { ...routedQueue,
     name: postcard ? '111' : queueWithoutPostcardAttribution(routedQueue.name) };
   const finalCall = { ...call, firstQueue, verifiedNumberCalled: origin.callee_did_number };
   const ownership = firstQueue ?? { name: 'Main Auto Receptionist', kind: 'OTHER', extension: queueExt };
   let item = await services.itemForZoomCall(zoomId);
+  if (yardOutcome) {
+    const early = await services.earlyYardItem?.(leg.parentSid, alert);
+    if (!early) return 'awaiting-item';
+    if (early.channel !== channel || early.ts !== ts || early.caller !== leg.caller || !/^\d+$/.test(early.item) ||
+        (item && item !== early.item)) return 'workflow-conflict';
+    item = early.item;
+  }
   if (item && !/^\d+$/.test(item)) throw Error('Invalid Monday item ID');
   const owner = await services.workflowOwner(zoomId);
   if ((owner?.slack_parent_ts && owner.slack_parent_ts !== ts) ||
@@ -158,19 +183,20 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     (!!alert.receipt && await services.editRecorded(leg.parentSid, zoomId, item, channel, ts)));
   if (!alreadyLinked && !allowedOriginals.has(originalText)) return 'message-changed';
   if (!apply) return alreadyLinked ? 'already-linked' : item ? 'ready' : 'would-create-item';
-  const status = arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED';
+  const status = yardOutcome?.status ?? (arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED');
   await services.reserve(leg.parentSid, zoomId, channel, ts, item, leg.caller, leg.initiated, ended, status, ownership);
-  if (item && !alreadyLinked) await services.ensureNumberCalled?.(item, zoomId, origin.callee_did_number);
+  if (item && !alreadyLinked && !yardOutcome) await services.ensureNumberCalled?.(item, zoomId, origin.callee_did_number);
   if (!item) {
     item = await services.createOnce(leg.parentSid, { zoomCallId: zoomId, callerPhone: leg.caller,
       callerName: alert.callerName, incomingDateIso: new Date(origin.start_time!).toISOString(),
-      callStatus: status, callQueue: postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
+      callStatus: status, callQueue: yardOutcome?.overflow ? 'OVERFLOW' : postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
         firstQueue?.kind === 'ANSWERING_SERVICE' ? 'ANSWERING_SERVICE' : undefined,
       source: ownership.name, numberCalled: origin.callee_did_number });
     if (!item) return 'awaiting-item';
     if (!/^\d+$/.test(item)) throw Error('Invalid created Monday item ID');
   }
   await services.bindItem(leg.parentSid, zoomId, item);
+  if (yardOutcome) await services.finishYardSign!(zoomId, item, ts, ended, yardOutcome);
   if (alreadyLinked) return 'already-linked';
   const linked = incomingMessage({ ...finalCall, mondayItemId: item });
   const result = await services.edit(channel, ts, linked);

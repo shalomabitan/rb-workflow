@@ -4,9 +4,10 @@ import twilio from 'twilio';
 import { endBridge, rememberBridge } from './bridge-notices';
 import { enqueueFinishedQueueCalls } from './queue-outcomes';
 import { releaseUnrelatedNotices } from './deferred-alert';
-import { EntryRoute } from './incoming-alerts';
+import { EntryRoute, isEntryRoute } from './incoming-alerts';
 import { EntrySettings, incomingTwiml, publicNumbersFor, validateEntry } from './twilio-entry';
 import { deliverProgress } from './twilio-progress';
+import { enqueueYardItem } from './public-yard-item';
 import { runFirstNumber, ZoomCredentials } from '../scripts/link-first-number';
 
 interface Route { account: string; sync: string; queueExt: string; menuExt?: string; channel: string; settings: EntrySettings }
@@ -43,7 +44,7 @@ async function configuration(worker: boolean): Promise<Configuration> {
 function progressContext({ auth, route }: Configuration) {
   const client = twilio(auth.account, auth.token, { timeout: 5000 });
   return { ACCOUNT_SID: auth.account, ENTRY_SETTINGS: JSON.stringify(route.settings), SYNC_SERVICE_SID: route.sync,
-    SLACK_CHANNEL_ID: route.channel, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN!, getTwilioClient: () => client, rememberBridge };
+    SLACK_CHANNEL_ID: route.channel, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN!, getTwilioClient: () => client, rememberBridge, enqueueYardItem };
 }
 
 // Verify the exact public URL and every form field before interpreting the callback.
@@ -72,16 +73,16 @@ export async function voice(event: APIGatewayProxyEventV2) {
   const field = (key: string) => form.get(key) || '';
   if (event.rawPath === '/incoming') {
     if (field('Direction') !== 'inbound' || !Object.hasOwn(config.route.settings.ingress, field('To'))) return { statusCode: 400 };
-    await rememberBridge(field('From'), field('CallSid'), Date.now());
+    await rememberBridge(field('From'), field('CallSid'), Date.now(), config.route.settings.ingress[field('To')]);
     return { statusCode: 200, headers: { 'content-type': 'application/xml' },
       body: incomingTwiml(field('To'), config.route.settings) };
   }
   const route = event.queryStringParameters?.route;
-  if (event.rawPath !== '/incoming-progress' || (route !== 'queue111' && route !== 'receptionist') ||
+  if (event.rawPath !== '/incoming-progress' || !isEntryRoute(route) ||
       !publicNumbersFor(config.route.settings, route).length) return { statusCode: 400 };
   if (['completed', 'busy', 'failed', 'no-answer', 'canceled'].includes(field('CallStatus'))) {
     if (field('To') !== config.route.settings.destinations[route]) return { statusCode: 400 };
-    await endBridge(field('From'), field('ParentCallSid'), Date.parse(field('Timestamp')));
+    await endBridge(field('From'), field('ParentCallSid'), Date.parse(field('Timestamp')), route);
     return { statusCode: 204 };
   }
   await deliverProgress(progressContext(config), { route, AccountSid: field('AccountSid'),

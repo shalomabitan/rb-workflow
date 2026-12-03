@@ -1,7 +1,8 @@
-import { incomingMessage, EntryRoute } from './incoming-alerts';
+import { incomingMessage, EntryRoute, isEntryRoute } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
 import { postSlackMessage } from './slack';
 import type { SlackReceipt } from './first-number-link';
+import type { YardItemJob } from './public-yard-item';
 
 interface ParentCall {
   to: string;
@@ -41,7 +42,8 @@ interface Context {
   SYNC_SERVICE_SID: string;
   SLACK_BOT_TOKEN: string;
   SLACK_CHANNEL_ID: string;
-  rememberBridge?(phone: string, sid: string, started: number): Promise<void>;
+  rememberBridge?(phone: string, sid: string, started: number, route?: EntryRoute): Promise<void>;
+  enqueueYardItem?(job: YardItemJob): Promise<void>;
   getTwilioClient(): Client;
 }
 
@@ -58,7 +60,7 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   validateEntry(settings);
   if (event.AccountSid !== context.ACCOUNT_SID || !callSid.test(event.ParentCallSid) ||
       !callSid.test(event.CallSid) || event.CallStatus !== 'initiated' ||
-      !['queue111', 'receptionist'].includes(event.route) ||
+      !isEntryRoute(event.route) ||
       settings.destinations[event.route] !== event.To) throw new Error('Unexpected progress callback');
   // An old signed callback must not recreate a claim after the document expires.
   const age = Date.now() - Date.parse(event.Timestamp);
@@ -69,7 +71,7 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   if (parent.direction !== 'inbound' || !Object.hasOwn(settings.ingress, parent.to) ||
       settings.ingress[parent.to] !== event.route) throw new Error('Parent call does not match the entry route');
 
-  await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp));
+  await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp), event.route);
   const documents = client.sync.v1.services(context.SYNC_SERVICE_SID).documents;
   const key = 'incoming-' + event.ParentCallSid;
   const document = documents(key);
@@ -79,12 +81,20 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
     Object.assign(claim, { entry: parent.to, childSid: event.CallSid, caller: parent.from,
       callerName: parent.callerName || undefined, landing: event.To, initiated: Date.parse(event.Timestamp) });
   }
+  async function openItem(delivery: Delivery) {
+    if (event.route !== 'yardSign') return;
+    if (!context.enqueueYardItem || !delivery.ts || delivery.route !== event.route || delivery.channel !== claim.channel ||
+        delivery.childSid !== event.CallSid || delivery.entry !== parent.to || delivery.caller !== parent.from ||
+        !delivery.initiated) throw Error('Cannot confirm early Yard Sign alert');
+    await context.enqueueYardItem({ kind: 'open-yard-sign-item', parent: event.ParentCallSid, channel: delivery.channel,
+      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated });
+  }
   try {
     await documents.create({ uniqueName: key, data: claim, ttl: keepSeconds });
   } catch (error) {
     if (!hasStatus(error, 409)) throw error;
     const existing = (await document.fetch()).data;
-    if (existing.state === 'posted' && existing.ts) return;
+    if (existing.state === 'posted' && existing.ts) return openItem(existing);
     throw new Error('Delivery in progress or uncertain; reconcile Slack before resending ' + key);
   }
 
@@ -106,7 +116,9 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
     if (result.channel !== claim.channel) throw Error('Slack delivery channel not confirmed: ' + key);
     claim.receipt = { parentSid: event.ParentCallSid, channel: result.channel, ts: result.ts, text };
   }
-  await document.update({ data: { ...claim, state: 'posted', ts: result.ts } });
+  const posted = { ...claim, state: 'posted' as const, ts: result.ts };
+  await document.update({ data: posted });
+  await openItem(posted);
 }
 
 export function handler(context: Context, event: ProgressEvent, callback: (error: Error | null) => void): void {
