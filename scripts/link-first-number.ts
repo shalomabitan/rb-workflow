@@ -6,7 +6,7 @@ import { verifiedOutcomeRank } from '../src/types';
 import type { YardSignOutcome } from '../src/first-number-link';
 import { enqueueYardItem, yardItemReceipt } from '../src/public-yard-item';
 import { QueueIdentity, BridgeLeg, linkFirstNumber, OriginalMessage, PostedAlert, QueueArrival } from '../src/first-number-link';
-import { createMondayItem, ensureNumberCalled, finishPublicYardSignItem, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
+import { createMondayItem, ensureNumberCalled, finishPublicYardSignItem, isIncomingItemArchived, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 import { EntrySettings, publicNumbersFor, validateEntry } from '../src/twilio-entry';
 import { getSupabaseClient } from '../src/supabase';
@@ -287,6 +287,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       await claim('edit-' + parentSid, { parentSid, zoomId, itemId, channel, ts });
     },
     forwardedTo: (call: QueueArrival, bridge: string) => forwardedTo(token, call, bridge),
+    isYardItemArchived: (item: string) => isIncomingItemArchived(boardToken, item),
     earlyYardItem: async (parent: string, alert: PostedAlert) => {
       const receipt = await yardItemReceipt(parent);
       if (!receipt && mode === '--apply') await enqueueYardItem({ kind: 'open-yard-sign-item', parent, ts: alert.ts!,

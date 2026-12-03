@@ -84,6 +84,7 @@ export interface YardSignOutcome { status: 'MISSED' | 'ENDED'; overflow: boolean
 interface LinkServices {
   yardSignOutcome?(call: QueueArrival, landing: string): Promise<YardSignOutcome | undefined>;
   earlyYardItem?(parent: string, alert: PostedAlert): Promise<YardItemReceipt | undefined>;
+  isYardItemArchived?(item: string): Promise<boolean>;
   finishYardSign?(zoomId: string, item: string, ts: string, ended: number, result: YardSignOutcome): Promise<void>;
   menuQueue?(call: QueueArrival): Promise<QueueIdentity | undefined>;
   itemForZoomCall(id: string): Promise<string | undefined>;
@@ -173,6 +174,8 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     if (!early) return 'awaiting-item';
     if (early.channel !== channel || early.ts !== ts || early.caller !== leg.caller || !/^\d+$/.test(early.item) ||
         (item && item !== early.item)) return 'workflow-conflict';
+    if (!services.isYardItemArchived) throw Error('Missing Yard Sign item state reader');
+    if (await services.isYardItemArchived(early.item)) return 'archived-item';
     item = early.item;
   }
   if (item && !/^\d+$/.test(item)) throw Error('Invalid Monday item ID');

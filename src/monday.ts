@@ -141,6 +141,21 @@ async function readRoutingValues(apiToken: string, itemId: string) {
     queue: value(MONDAY_COLUMNS.CALL_QUEUE)?.text, source: value(MONDAY_COLUMNS.SOURCE)?.text };
 }
 
+export async function isIncomingItemArchived(apiToken: string, itemId: string): Promise<boolean> {
+  const query = 'query($id:ID!){items(ids:[$id],exclude_nonactive:false){id state board{id}}}';
+  const response = await fetch('https://api.monday.com/v2', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: apiToken },
+    body: JSON.stringify({ query, variables: { id: itemId } }),
+  });
+  if (!response.ok) throw Error('Could not read incoming item state');
+  const result = await response.json() as { errors?: unknown[]; data?: {
+    items?: { id: string; state: string; board: { id: string } }[] } };
+  const item = result.data?.items?.[0];
+  if (result.errors?.length || item?.id !== itemId || item.board?.id !== MONDAY_BOARD_ID ||
+      !['active', 'archived'].includes(item.state)) throw Error('Cannot verify incoming item state');
+  return item.state === 'archived';
+}
+
 export async function ensureNumberCalled(apiToken: string, itemId: string, zoomId: string, number: string) {
   const routing = await readRoutingValues(apiToken, itemId);
   if (routing.zoomId !== zoomId) throw Error('Cannot verify number called on the existing item');
