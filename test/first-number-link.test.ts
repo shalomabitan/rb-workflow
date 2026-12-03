@@ -93,9 +93,12 @@ describe('postcard attribution', () => {
 describe.each([
   ['yardSign', '+18449228339', '8003', 'Yard Sign'],
   ['truck', '+18668528339', '8013', 'Truck'],
+  ['radius', '+19093590134', '8010', 'Radius'],
+  ['radius', '+18442028339', '8010', 'Radius'],
 ] as const)('the public %s route', (route, publicNumber, extension, name) => {
-  const routeSettings = { advertised: { [publicNumber]: route }, ingress: { [bridge]: route },
-    destinations: { [route]: landing }, publicNumbers: { [route]: [publicNumber] } };
+  const numbers = route === 'radius' ? ['+19093590134', '+18442028339'] : [publicNumber];
+  const routeSettings = { advertised: Object.fromEntries(numbers.map(n => [n, route])), ingress: { [bridge]: route },
+    destinations: { [route]: landing }, publicNumbers: { [route]: numbers } };
   const posted = { ...alert, route, receipt: { parentSid: leg.parentSid, channel: 'test', ts,
     text: incomingMessage({ route, callerNumber: caller }) } };
   const rows = [{ ...arrival, callee_ext_number: extension }, { ...outer, callee_did_number: publicNumber }];
@@ -125,7 +128,7 @@ describe.each([
     expect(await linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', extension, s, true)).toBe('linked');
     expect(s.createOnce).not.toHaveBeenCalled();
     expect(s.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
-    expect(s.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!), { status: 'MISSED', overflow: true });
+    expect(s.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!), { status: 'MISSED', overflow: true }, publicNumber);
     expect(s.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining(name + ' (MAIN)'));
     expect(s.edit.mock.calls[0][2]).toContain('/pulses/77');
   });
@@ -138,6 +141,14 @@ describe.each([
     expect(s.finishTrackedQueue).not.toHaveBeenCalled();
     expect(s.createOnce).not.toHaveBeenCalled();
   });
+  if (route === 'radius') {
+    it('leaves the number unresolved if the caller dialed both Radius lines in the matching window', async () => {
+      const other = { ...rows[1], call_id: '992', callee_did_number: numbers.find(n => n !== publicNumber)! };
+      const s = board();
+      expect(await linkFirstNumber(leg, [leg], [...rows, other], posted, routeSettings, 'test', extension, s, true)).toBe('unverified-origin');
+      expect(s.finishTrackedQueue).not.toHaveBeenCalled();
+    });
+  }
   it('allows a single withheld caller on the dedicated route and declines overlapping withheld callers', () => {
     const hiddenLeg = { ...leg, caller: 'anonymous' };
     const hidden = [{ ...rows[0], caller_did_number: undefined }];

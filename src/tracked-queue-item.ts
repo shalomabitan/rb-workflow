@@ -11,7 +11,16 @@ export interface TrackedItemJob {
 export interface TrackedItemReceipt { item: string; channel: string; ts: string; caller: string }
 const db = new DynamoDBClient({});
 const sqs = new SQSClient({});
-const routeFor = (job: TrackedItemJob): TrackedRoute => job.kind === 'open-truck-item' ? 'truck' : 'yardSign';
+const jobRoutes = {
+  'open-yard-sign-item': 'yardSign',
+  'open-truck-item': 'truck',
+  'open-radius-item': 'radius',
+} as const satisfies Record<TrackedItemJob['kind'], TrackedRoute>;
+
+export function isTrackedItemJob(event: { kind?: unknown }): event is TrackedItemJob {
+  return typeof event.kind === 'string' && Object.hasOwn(jobRoutes, event.kind);
+}
+const routeFor = (job: TrackedItemJob) => jobRoutes[job.kind];
 const parentKey = (id: string, route: TrackedRoute) => trackedQueues[route].key + '/public/' + id;
 
 export async function enqueueTrackedItem(job: TrackedItemJob) {

@@ -33,8 +33,9 @@ function fixture() {
   vi.mocked(updateSlackMessage).mockResolvedValue({ ok: true, ts: job.ts });
   return { rows, job };
 }
-it.each([['open-yard-sign-item', 'Yard Sign'], ['open-truck-item', 'Truck']] as const)(
+it.each([['open-yard-sign-item', 'Yard Sign'], ['open-truck-item', 'Truck'], ['open-radius-item', 'Radius']] as const)(
   'opens one ringing item and links the same Slack message on retries for %s', async (kind, source) => {
+  vi.stubEnv('RADIUS_LANDING', '+12125550113');
   vi.stubEnv('TRUCK_LANDING', '+12125550112');
   const { job } = fixture();
   job.kind = kind;

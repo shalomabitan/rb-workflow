@@ -1,4 +1,4 @@
-import { isTrackedRoute } from './tracked-queues';
+import { configuredTrackedLandings, isTrackedRoute } from './tracked-queues';
 import { createHash } from 'node:crypto';
 import type { QueryCommandOutput } from '@aws-sdk/client-dynamodb';
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
@@ -32,15 +32,15 @@ export async function endBridge(phone: string, sid: string, ended: number, route
 }
 
 export async function mightBeBridged(event: NormalizedEvent, trackedOnly?: boolean) {
-  const key = callerKey(event.caller_phone_e164) ?? (process.env.YARD_SIGN_LANDING || process.env.TRUCK_LANDING ? 'caller/withheld' : undefined);
+  const key = callerKey(event.caller_phone_e164) ?? (configuredTrackedLandings().length ? 'caller/withheld' : undefined);
   if (!key || !table()) return false;
   const time = event.ringing_start_time_ms || event.event_ts_ms;
   let cursor;
   do {
     const page: QueryCommandOutput = await db.send(new QueryCommand({ TableName: table(), ConsistentRead: true,
       KeyConditionExpression: 'pk = :k', FilterExpression: '(started BETWEEN :lo AND :hi) AND (attribute_not_exists(ended) OR ended >= :ring)' +
-        (trackedOnly ? ' AND entry_route IN (:yard, :truck)' : ''), Select: 'COUNT',
-      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key }, ...(trackedOnly ? { ':yard': { S: 'yardSign' }, ':truck': { S: 'truck' } } : {}),
+        (trackedOnly ? ' AND entry_route IN (:yard, :truck, :radius)' : ''), Select: 'COUNT',
+      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key }, ...(trackedOnly ? { ':yard': { S: 'yardSign' }, ':truck': { S: 'truck' }, ':radius': { S: 'radius' } } : {}),
         ':ring': { N: String(time - 3000) }, ':lo': { N: String(time - fourHours) }, ':hi': { N: String(time + 2000) } } }));
     if (page.Count) return true;
     cursor = page.LastEvaluatedKey;

@@ -4,7 +4,7 @@ import { formatNewCallMessage, updateSlackMessage } from './slack';
 
 import { isTrackedRoute, trackedQueues } from './tracked-queues';
 
-export const entryRoutes = ['queue111', 'receptionist', 'yardSign', 'truck'] as const;
+export const entryRoutes = ['queue111', 'receptionist', 'yardSign', 'truck', 'radius'] as const;
 export type EntryRoute = typeof entryRoutes[number];
 
 export function isEntryRoute(value: unknown): value is EntryRoute {
