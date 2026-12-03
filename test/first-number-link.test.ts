@@ -101,9 +101,23 @@ describe('the public Yard Sign route', () => {
   function board(initial?: string) {
     const f = fixture(initial);
     return { ...f.services, earlyYardItem: vi.fn(async () => ({ item: '77', channel: 'test', ts, caller })),
+      isYardItemArchived: vi.fn(async () => false),
       yardSignOutcome: vi.fn(async (): Promise<{ status: 'MISSED' | 'ENDED'; overflow: boolean } | undefined> =>
         ({ status: 'MISSED', overflow: true })), finishYardSign: vi.fn(async () => {}) };
   }
+  it('leaves an archived item alone and finishes the same item if it is restored', async () => {
+    const s = board();
+    s.isYardItemArchived.mockResolvedValueOnce(true);
+    const run = () => linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', '8003', s, true);
+    expect(await run()).toBe('archived-item');
+    expect(s.reserve).not.toHaveBeenCalled();
+    expect(s.finishYardSign).not.toHaveBeenCalled();
+    expect(s.edit).not.toHaveBeenCalled();
+    expect(s.recordEdit).not.toHaveBeenCalled();
+    expect(await run()).toBe('linked');
+    expect(s.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
+    expect(s.createOnce).not.toHaveBeenCalled();
+  });
   it('binds the original alert and early item through overflow without making another item', async () => {
     const s = board();
     expect(posted.receipt.text).toContain('Yard Sign (MAIN)');
