@@ -1,4 +1,6 @@
-import { EntryRoute, isEntryRoute, yardSign } from './incoming-alerts';
+import { EntryRoute, isEntryRoute } from './incoming-alerts';
+
+import { isTrackedRoute, trackedQueues } from './tracked-queues';
 
 type RoutingTable = Readonly<Record<string, EntryRoute>>;
 export interface EntrySettings {
@@ -43,12 +45,14 @@ export function validateEntry(settings: EntrySettings): void {
       throw new Error('First-number rollout requires a single private queue bridge');
     }
   }
-  if (active.some(([, route]) => route === 'yardSign')) {
-    const numbers = settings.publicNumbers?.yardSign;
-    if (numbers?.length !== 1 || numbers[0] !== yardSign.publicNumber) throw Error('Yard Sign needs its dedicated public number');
-  }
   const landingOwners = new Map<string, EntryRoute>();
   for (const [entry, route] of active) {
+    if (isTrackedRoute(route)) {
+      const numbers = settings.publicNumbers?.[route];
+      if (numbers?.length !== 1 || numbers[0] !== trackedQueues[route].publicNumber) {
+        throw Error(trackedQueues[route].name + ' needs its dedicated public number');
+      }
+    }
     if (!phone.test(entry) || !isEntryRoute(route)) throw new Error('Invalid entry route');
     const advertised = settings.advertised[entry];
     if (advertised && route !== advertised) throw new Error('Advertised number mapped to the wrong Zoom destination');

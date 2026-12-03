@@ -1,8 +1,9 @@
-import { EntryRoute, incomingMessage, yardSign } from './incoming-alerts';
+import { isTrackedRoute, trackedQueues } from './tracked-queues';
+import { EntryRoute, incomingMessage } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
 import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { MondayItemInput } from './monday';
-import type { YardItemReceipt } from './public-yard-item';
+import type { TrackedItemReceipt } from './tracked-queue-item';
 
 export interface BridgeLeg {
   parentSid: string;
@@ -80,12 +81,12 @@ export interface OriginalMessage {
 }
 
 export interface QueueIdentity { name: string; kind: string; extension?: string }
-export interface YardSignOutcome { status: 'MISSED' | 'ENDED'; overflow: boolean }
+export interface TrackedQueueOutcome { status: 'MISSED' | 'ENDED'; overflow: boolean }
 interface LinkServices {
-  yardSignOutcome?(call: QueueArrival, landing: string): Promise<YardSignOutcome | undefined>;
-  earlyYardItem?(parent: string, alert: PostedAlert): Promise<YardItemReceipt | undefined>;
-  isYardItemArchived?(item: string): Promise<boolean>;
-  finishYardSign?(zoomId: string, item: string, ts: string, ended: number, result: YardSignOutcome): Promise<void>;
+  trackedQueueOutcome?(call: QueueArrival, landing: string): Promise<TrackedQueueOutcome | undefined>;
+  earlyTrackedItem?(parent: string, alert: PostedAlert): Promise<TrackedItemReceipt | undefined>;
+  isTrackedItemArchived?(item: string): Promise<boolean>;
+  finishTrackedQueue?(zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome): Promise<void>;
   menuQueue?(call: QueueArrival): Promise<QueueIdentity | undefined>;
   itemForZoomCall(id: string): Promise<string | undefined>;
   workflowOwner(id: string): Promise<{ slack_parent_ts?: string | null; monday_item_id?: string | null } | null>;
@@ -107,6 +108,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   services: LinkServices, apply: boolean) {
   validateEntry(settings);
   const route = alert.route as EntryRoute;
+  const tracked = isTrackedRoute(route) ? trackedQueues[route] : undefined;
   const publicNumbers = publicNumbersFor(settings, route);
   if (!publicNumbers.length || !queueExt || !alert.entry || settings.ingress[alert.entry] !== route ||
       alert.state !== 'posted' || alert.channel !== channel || !/^\d+\.\d+$/.test(alert.ts || '') ||
@@ -114,10 +116,10 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       alert.caller !== leg.caller || alert.landing !== leg.landing ||
       !Number.isFinite(alert.initiated) || Math.abs(alert.initiated! - leg.initiated) > 2000) return 'unverified-alert';
   const entryType = route === 'receptionist' ? 'auto_receptionist' : 'call_queue';
-  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType, route === 'yardSign');
+  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType, !!tracked);
   if (!zoomId) return 'unresolved-call';
   const arrival = history.find(row => row.call_id === zoomId && row.direction === 'inbound' &&
-    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row, route === 'yardSign'))!;
+    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row, !!tracked))!;
   const ended = Date.parse(arrival.end_time || '');
   if (!Number.isFinite(ended) || ended < Date.parse(arrival.start_time!)) return 'awaiting-history';
   // The Zoom-hosted public number is a separate PSTN leg. Someone dialing the
@@ -125,7 +127,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const possibleOrigin = (other: BridgeLeg, row: QueueArrival) => {
     const elapsed = other.initiated - Date.parse(row.start_time || '');
     return row.direction === 'inbound' && publicNumbers.includes(row.callee_did_number || '') &&
-      sameCaller(other.caller, row.caller_did_number, route === 'yardSign') && elapsed >= -1000 && elapsed <= 15000;
+      sameCaller(other.caller, row.caller_did_number, !!tracked) && elapsed >= -1000 && elapsed <= 15000;
   };
   const origins = history.filter(row => possibleOrigin(leg, row));
   const origin = origins[0];
@@ -153,14 +155,14 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   }
   if (route === 'receptionist' && !services.menuQueue) throw Error('Missing menu history reader');
   const postcard = isPostcardNumber(origin.callee_did_number);
-  let yardOutcome: YardSignOutcome | undefined;
+  let trackedOutcome: TrackedQueueOutcome | undefined;
   let routedQueue: QueueIdentity | undefined;
-  if (route === 'yardSign') {
-    if (queueExt !== yardSign.extension || origin.callee_did_number !== yardSign.publicNumber ||
-        !services.yardSignOutcome || !services.finishYardSign) throw Error('Incomplete Yard Sign configuration');
-    yardOutcome = await services.yardSignOutcome(arrival, leg.landing);
-    if (!yardOutcome) return 'awaiting-history';
-    routedQueue = { name: yardSign.name, kind: 'MAIN', extension: yardSign.extension };
+  if (tracked) {
+    if (queueExt !== tracked.extension || origin.callee_did_number !== tracked.publicNumber ||
+        !services.trackedQueueOutcome || !services.finishTrackedQueue) throw Error('Incomplete tracked queue configuration');
+    trackedOutcome = await services.trackedQueueOutcome(arrival, leg.landing);
+    if (!trackedOutcome) return 'awaiting-history';
+    routedQueue = { name: tracked.name, kind: 'MAIN', extension: tracked.extension };
   } else {
     routedQueue = route === 'queue111' ? { name: 'Main', kind: 'MAIN', extension: queueExt } : await services.menuQueue!(arrival);
   }
@@ -169,13 +171,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const finalCall = { ...call, firstQueue, verifiedNumberCalled: origin.callee_did_number };
   const ownership = firstQueue ?? { name: 'Main Auto Receptionist', kind: 'OTHER', extension: queueExt };
   let item = await services.itemForZoomCall(zoomId);
-  if (yardOutcome) {
-    const early = await services.earlyYardItem?.(leg.parentSid, alert);
+  if (trackedOutcome) {
+    const early = await services.earlyTrackedItem?.(leg.parentSid, alert);
     if (!early) return 'awaiting-item';
     if (early.channel !== channel || early.ts !== ts || early.caller !== leg.caller || !/^\d+$/.test(early.item) ||
         (item && item !== early.item)) return 'workflow-conflict';
-    if (!services.isYardItemArchived) throw Error('Missing Yard Sign item state reader');
-    if (await services.isYardItemArchived(early.item)) return 'archived-item';
+    if (!services.isTrackedItemArchived) throw Error('Missing tracked queue item state reader');
+    if (await services.isTrackedItemArchived(early.item)) return 'archived-item';
     item = early.item;
   }
   if (item && !/^\d+$/.test(item)) throw Error('Invalid Monday item ID');
@@ -186,20 +188,20 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     (!!alert.receipt && await services.editRecorded(leg.parentSid, zoomId, item, channel, ts)));
   if (!alreadyLinked && !allowedOriginals.has(originalText)) return 'message-changed';
   if (!apply) return alreadyLinked ? 'already-linked' : item ? 'ready' : 'would-create-item';
-  const status = yardOutcome?.status ?? (arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED');
+  const status = trackedOutcome?.status ?? (arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED');
   await services.reserve(leg.parentSid, zoomId, channel, ts, item, leg.caller, leg.initiated, ended, status, ownership);
-  if (item && !alreadyLinked && !yardOutcome) await services.ensureNumberCalled?.(item, zoomId, origin.callee_did_number);
+  if (item && !alreadyLinked && !trackedOutcome) await services.ensureNumberCalled?.(item, zoomId, origin.callee_did_number);
   if (!item) {
     item = await services.createOnce(leg.parentSid, { zoomCallId: zoomId, callerPhone: leg.caller,
       callerName: alert.callerName, incomingDateIso: new Date(origin.start_time!).toISOString(),
-      callStatus: status, callQueue: yardOutcome?.overflow ? 'OVERFLOW' : postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
+      callStatus: status, callQueue: trackedOutcome?.overflow ? 'OVERFLOW' : postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
         firstQueue?.kind === 'ANSWERING_SERVICE' ? 'ANSWERING_SERVICE' : undefined,
       source: ownership.name, numberCalled: origin.callee_did_number });
     if (!item) return 'awaiting-item';
     if (!/^\d+$/.test(item)) throw Error('Invalid created Monday item ID');
   }
   await services.bindItem(leg.parentSid, zoomId, item);
-  if (yardOutcome) await services.finishYardSign!(zoomId, item, ts, ended, yardOutcome);
+  if (trackedOutcome) await services.finishTrackedQueue!(zoomId, item, ts, ended, trackedOutcome);
   if (alreadyLinked) return 'already-linked';
   const linked = incomingMessage({ ...finalCall, mondayItemId: item });
   const result = await services.edit(channel, ts, linked);

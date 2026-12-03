@@ -84,6 +84,7 @@ functions:
       YARD_SIGN_PILOT: ${sls:stage}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       MENU_LANDING: ${ssm:/zoom-workflow/first-number/menu-landing, ''}
+      TRUCK_LANDING: ${ssm:/zoom-workflow/first-number/truck-landing, ''}
       YARD_SIGN_LANDING: ${ssm:/zoom-workflow/first-number/yard-sign-landing, ''}
       FIRST_NUMBER_LANDING: ${ssm:/zoom-workflow/first-number/landing, ''}
     timeout: 30

@@ -5,7 +5,7 @@ import { formatNewCallMessage, postSlackMessage } from './slack';
 import { getSupabaseClient } from './supabase';
 import { EntrySettings } from './twilio-entry';
 import { forwardedTo, readZoomHistory, zoomToken, ZoomCredentials } from '../scripts/link-first-number';
-import { yardSign } from './incoming-alerts';
+import { isTrackedRoute, trackedQueues } from './tracked-queues';
 
 export async function releaseUnrelatedNotices(credentials: ZoomCredentials, settings: EntrySettings, channel: string) {
   const pending = await pendingNotices();
@@ -32,8 +32,10 @@ export async function releaseUnrelatedNotices(credentials: ZoomCredentials, sett
     }
     if (notice.heldItem) {
       const outside = histories.get(from)!.find(call => call.call_id === notice.id && call.direction === 'inbound' &&
-        call.callee_did_number === yardSign.publicNumber);
-      const entry = Object.keys(settings.ingress).find(number => settings.ingress[number] === 'yardSign');
+        !!call.callee_did_number && isTrackedRoute(settings.advertised[call.callee_did_number]));
+      const route = outside?.callee_did_number && settings.advertised[outside.callee_did_number];
+      const entry = isTrackedRoute(route) && outside?.callee_did_number === trackedQueues[route].publicNumber &&
+        Object.keys(settings.ingress).find(number => settings.ingress[number] === route);
       if (outside && entry && await forwardedTo(token!, outside, entry)) { await finishNotice(notice.id); continue; }
     }
     let item = row.monday_item_id;

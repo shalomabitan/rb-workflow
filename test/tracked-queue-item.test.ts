@@ -1,6 +1,6 @@
 import { AttributeValue, DynamoDBClient, PutItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
 import { afterEach, expect, it, vi } from 'vitest';
-import { openYardItem, YardItemJob } from '../src/public-yard-item';
+import { openTrackedItem, TrackedItemJob } from '../src/tracked-queue-item';
 import { createMondayItem } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 
@@ -27,31 +27,34 @@ function fixture() {
     rows.set(key, row);
     return {};
   });
-  const job: YardItemJob = { kind: 'open-yard-sign-item', parent: 'CA' + 'b'.repeat(32),
+  const job: TrackedItemJob = { kind: 'open-yard-sign-item', parent: 'CA' + 'b'.repeat(32),
     channel: 'inbound', ts: '123.4567', caller: '+12125550123', started: Date.now() };
   vi.mocked(createMondayItem).mockResolvedValue('42');
   vi.mocked(updateSlackMessage).mockResolvedValue({ ok: true, ts: job.ts });
   return { rows, job };
 }
-it('opens one ringing Yard Sign item and links the same Slack message even after a retry', async () => {
+it.each([['open-yard-sign-item', 'Yard Sign'], ['open-truck-item', 'Truck']] as const)(
+  'opens one ringing item and links the same Slack message on retries for %s', async (kind, source) => {
+  vi.stubEnv('TRUCK_LANDING', '+12125550112');
   const { job } = fixture();
+  job.kind = kind;
   vi.mocked(updateSlackMessage).mockRejectedValueOnce(Error('connection lost'));
-  await expect(openYardItem(job)).rejects.toThrow('connection lost');
-  await openYardItem(job);
+  await expect(openTrackedItem(job)).rejects.toThrow('connection lost');
+  await openTrackedItem(job);
   expect(createMondayItem).toHaveBeenCalledTimes(1);
   expect(createMondayItem).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-    source: 'Yard Sign', callStatus: 'RINGING', callQueue: 'MAIN', callerPhone: job.caller, zoomCallId: '',
+    source, callStatus: 'RINGING', callQueue: 'MAIN', callerPhone: job.caller, zoomCallId: '',
   }), job.parent);
   expect(updateSlackMessage).toHaveBeenLastCalledWith(expect.anything(), job.channel, job.ts,
-    expect.stringContaining('Yard Sign (MAIN)'));
+    expect.stringContaining(source + ' (MAIN)'));
   expect(vi.mocked(updateSlackMessage).mock.lastCall![3]).toContain('/pulses/42');
 });
 it('stops before creating again after an old uncertain creation or when a different alert claims the item', async () => {
   const { rows, job } = fixture();
   vi.mocked(createMondayItem).mockRejectedValueOnce(Error('uncertain'));
-  await expect(openYardItem(job)).rejects.toThrow('uncertain');
+  await expect(openTrackedItem(job)).rejects.toThrow('uncertain');
   rows.get('claim')!.started = { N: String(Date.now() - 21 * 60000) };
-  await expect(openYardItem(job)).rejects.toThrow('uncertain Yard Sign');
-  await expect(openYardItem({ ...job, ts: '987.6543' })).rejects.toThrow('uncertain Yard Sign');
+  await expect(openTrackedItem(job)).rejects.toThrow('uncertain Yard Sign');
+  await expect(openTrackedItem({ ...job, ts: '987.6543' })).rejects.toThrow('uncertain Yard Sign');
   expect(createMondayItem).toHaveBeenCalledTimes(1);
 });

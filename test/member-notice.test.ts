@@ -53,8 +53,8 @@ it.each([true, false])('posts one canonical item and checks an answered member w
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ call_id: event.call_id, monday_item_id: '123' }));
 });
 
-it('holds the legacy item and Slack post when public Yard Sign first reports overflow', async () => {
-  vi.stubEnv('YARD_SIGN_LANDING', '+12125550130');
+it.each(['YARD_SIGN_LANDING', 'TRUCK_LANDING'])('holds the legacy item and Slack post when %s first reports overflow', async env => {
+  vi.stubEnv(env, '+12125550130');
   try {
     const { createProcessorHandler } = await import('../src/processor');
     vi.mocked(mightBeBridged).mockResolvedValue(true);
@@ -83,11 +83,11 @@ describe('whole-call status for Radius and Yard Sign', () => {
   });
   function history(queue: string, result: string) {
     return { call_id: origin(queue).call_id, direction: 'inbound', callee_ext_number: queue,
-      callee_ext_type: 'call_queue', callee_did_number: queue === '8003' ? '+18449228339' : '+19093590134',
+      callee_ext_type: 'call_queue', callee_did_number: ({ '8003': '+18449228339', '8013': '+18668528339' } as Record<string, string>)[queue] ?? '+19093590134',
       start_time: new Date(started).toISOString(), end_time: new Date(ended).toISOString(), call_result: result };
   }
 
-  it.each(['8010', '8003'])('waits for completed original queue history on %s', async queue => {
+  it.each(['8010', '8003', '8013'])('waits for completed original queue history on %s', async queue => {
     const { completedOutcome } = await import('../src/queue-outcomes');
     const call = origin(queue), row = history(queue, 'abandoned');
     const detail = { ...row, call_elements: [{ call_id: call.call_id, end_time: row.end_time, result: 'rejected', callee_ext_type: 'user' }] };
@@ -105,7 +105,7 @@ describe('whole-call status for Radius and Yard Sign', () => {
     expect(completedOutcome(call, row, answered, now)?.status).toBe('ENDED');
   });
 
-  it.each([['8010', 'MISSED'], ['8003', 'MISSED'], ['8010', 'ENDED'], ['8003', 'ENDED']])(
+  it.each([['8010', 'MISSED'], ['8003', 'MISSED'], ['8010', 'ENDED'], ['8003', 'ENDED'], ['8013', 'MISSED'], ['8013', 'ENDED']])(
     'keeps one item through member misses and overflow on %s until %s', async (queue, finalStatus) => {
     const { createProcessorHandler } = await import('../src/processor');
     const call = origin(queue);

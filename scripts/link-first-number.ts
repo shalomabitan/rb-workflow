@@ -1,12 +1,13 @@
 // Usage: npm run link:first-number -- YYYY-MM-DD [--apply]. The date is UTC.
 // Reads complete neighboring days so calls across midnight can disqualify a match.
 import { firstQueueNode, ZoomElement } from '../src/zoom-alert-update';
-import { EntryRoute, yardSign } from '../src/incoming-alerts';
+import { isTrackedRoute, trackedQueues } from '../src/tracked-queues';
+import { EntryRoute } from '../src/incoming-alerts';
 import { verifiedOutcomeRank } from '../src/types';
-import type { YardSignOutcome } from '../src/first-number-link';
-import { enqueueYardItem, yardItemReceipt } from '../src/public-yard-item';
+import type { TrackedQueueOutcome } from '../src/first-number-link';
+import { enqueueTrackedItem, trackedItemReceipt } from '../src/tracked-queue-item';
 import { QueueIdentity, BridgeLeg, linkFirstNumber, OriginalMessage, PostedAlert, QueueArrival } from '../src/first-number-link';
-import { createMondayItem, ensureNumberCalled, finishPublicYardSignItem, isIncomingItemArchived, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
+import { createMondayItem, ensureNumberCalled, finishTrackedQueueItem, isIncomingItemArchived, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 import { EntrySettings, publicNumbersFor, validateEntry } from '../src/twilio-entry';
 import { getSupabaseClient } from '../src/supabase';
@@ -207,7 +208,8 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
   const route = options.route ?? 'queue111';
   if (!publicNumbersFor(settings, route).length) throw Error('Requires an enabled public voice route');
   const channel = required('SLACK_CHANNEL_ID');
-  const queueExt = route === 'yardSign' ? yardSign.extension : required(route === 'queue111' ? 'FIRST_QUEUE_EXTENSION' : 'MENU_EXTENSION');
+  const tracked = isTrackedRoute(route) ? trackedQueues[route] : undefined;
+  const queueExt = tracked?.extension ?? required(route === 'queue111' ? 'FIRST_QUEUE_EXTENSION' : 'MENU_EXTENSION');
   const store = suppliedStore ?? twilioStore();
   const { claim } = store;
   const boardToken = required('MONDAY_API_TOKEN');
@@ -287,33 +289,36 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       await claim('edit-' + parentSid, { parentSid, zoomId, itemId, channel, ts });
     },
     forwardedTo: (call: QueueArrival, bridge: string) => forwardedTo(token, call, bridge),
-    isYardItemArchived: (item: string) => isIncomingItemArchived(boardToken, item),
-    earlyYardItem: async (parent: string, alert: PostedAlert) => {
-      const receipt = await yardItemReceipt(parent);
-      if (!receipt && mode === '--apply') await enqueueYardItem({ kind: 'open-yard-sign-item', parent, ts: alert.ts!,
+    isTrackedItemArchived: (item: string) => isIncomingItemArchived(boardToken, item),
+    earlyTrackedItem: async (parent: string, alert: PostedAlert) => {
+      if (!isTrackedRoute(route)) throw Error('Unexpected item route');
+      const receipt = await trackedItemReceipt(parent, route);
+      if (!receipt && mode === '--apply') await enqueueTrackedItem({ kind: trackedQueues[route].job, parent, ts: alert.ts!,
         channel: alert.channel, caller: alert.caller!, name: alert.callerName, started: alert.initiated! });
       return receipt;
     },
-    yardSignOutcome: async (arrival: QueueArrival, landing: string) => {
+    trackedQueueOutcome: async (arrival: QueueArrival, landing: string) => {
+      if (!tracked) throw Error('Missing tracked queue');
       const id = arrival.call_history_uuid || arrival.id;
       if (!id) return;
       const { completedOutcome } = await import('../src/queue-outcomes');
       const path = await getJson<import('../src/queue-outcomes').CompletedPath>(
         new URL('https://api.zoom.us/v2/phone/call_history/' + encodeURIComponent(id)), { headers: { authorization: 'Bearer ' + token } });
-      const result = completedOutcome({ call_id: arrival.call_id, forwarded_by_extension_number: yardSign.extension,
-        monday_item_id: '', created_at_ms: Date.parse(arrival.start_time!) }, arrival, path, Date.now(), landing);
+      const result = completedOutcome({ call_id: arrival.call_id, forwarded_by_extension_number: tracked.extension,
+        monday_item_id: '', created_at_ms: Date.parse(arrival.start_time!) }, arrival, path, Date.now(), { extension: tracked.extension, number: landing });
       if (!result) return;
       const overflow = (path.call_elements ?? path.call_path ?? []).some(e =>
         e.call_id === arrival.call_id && e.callee_ext_type === 'call_queue' && e.callee_ext_number === '8101');
       return { status: result.status, overflow };
     },
-    finishYardSign: async (zoomId: string, item: string, ts: string, ended: number, result: YardSignOutcome) => {
+    finishTrackedQueue: async (zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome) => {
+      if (!tracked) throw Error('Missing tracked queue');
       const saved = await getSupabaseClient().from('rb_calls').update({ status: result.status,
-        route_kind: result.overflow ? 'OVERFLOW' : 'MAIN', forwarded_by_name: yardSign.name,
-        forwarded_by_extension_number: yardSign.extension, last_event_rank: verifiedOutcomeRank, last_event_ts_ms: ended })
+        route_kind: result.overflow ? 'OVERFLOW' : 'MAIN', forwarded_by_name: tracked.name,
+        forwarded_by_extension_number: tracked.extension, last_event_rank: verifiedOutcomeRank, last_event_ts_ms: ended })
         .eq('call_id', zoomId).eq('monday_item_id', item).eq('slack_parent_ts', ts).select('call_id').single();
-      if (saved.error || saved.data.call_id !== zoomId) throw Error('Yard Sign call ownership changed');
-      await finishPublicYardSignItem(boardToken, item, zoomId, yardSign.publicNumber, result.status, result.overflow);
+      if (saved.error || saved.data.call_id !== zoomId) throw Error('tracked queue call ownership changed');
+      await finishTrackedQueueItem(boardToken, item, zoomId, tracked.publicNumber, tracked.name, result.status, result.overflow);
     },
     menuQueue: async (arrival: QueueArrival) => {
       const id = arrival.call_history_uuid || arrival.id;

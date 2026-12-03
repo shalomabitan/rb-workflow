@@ -175,16 +175,16 @@ export async function ensureNumberCalled(apiToken: string, itemId: string, zoomI
   if (Object.keys(changes).length) await changeMultipleColumnValues(apiToken, itemId, changes);
 }
 
-export async function finishPublicYardSignItem(token: string, item: string, zoomId: string, number: string,
-  status: 'MISSED' | 'ENDED', overflow: boolean) {
+export async function finishTrackedQueueItem(token: string, item: string, zoomId: string, number: string,
+  source: string, status: 'MISSED' | 'ENDED', overflow: boolean) {
   const before = await readRoutingValues(token, item);
   const called = (before.number || '').replace(/\D/g, '');
-  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) || before.source !== 'Yard Sign' ||
+  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) || before.source !== source ||
       (called && ![number.slice(1), number.slice(2)].includes(called))) {
-    throw Error('Cannot verify public Yard Sign board item');
+    throw Error('Cannot verify public tracked queue board item');
   }
   await changeMultipleColumnValues(token, item, { [MONDAY_COLUMNS.ZOOM_CALL_ID]: zoomId,
-    [MONDAY_COLUMNS.NUMBER_CALLED]: { phone: number, countryShortName: 'US' }, [MONDAY_COLUMNS.SOURCE]: 'Yard Sign',
+    [MONDAY_COLUMNS.NUMBER_CALLED]: { phone: number, countryShortName: 'US' }, [MONDAY_COLUMNS.SOURCE]: source,
     [MONDAY_COLUMNS.CALL_STATUS]: { label: status }, [MONDAY_COLUMNS.CALL_QUEUE]: { label: overflow ? 'OVERFLOW' : 'MAIN' } });
 }
 

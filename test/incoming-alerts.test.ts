@@ -35,20 +35,20 @@ describe('Twilio entry routing', () => {
   });
 });
 
-describe('live Yard Sign routing', () => {
-  const original = '+18449228339', entry = '+12125550330', landing = '+12125550331';
-  const route = 'yardSign' as const;
+describe.each([['yardSign', '+18449228339'], ['truck', '+18668528339']] as const)(
+  'live %s routing', (route, original) => {
+  const entry = '+12125550330', landing = '+12125550331';
   const publicRoutes = { [original]: route, [queueNumber]: 'queue111' as const };
   const config = { ingress: { [entry]: route, [queueLanding]: 'queue111' as const }, advertised: publicRoutes,
-    publicNumbers: { yardSign: [original], queue111: [queueNumber] }, destinations: { yardSign: landing, queue111: menuLanding } };
+    publicNumbers: { [route]: [original], queue111: [queueNumber] }, destinations: { [route]: landing, queue111: menuLanding } };
   it('forwards to the separate Zoom destination without overriding caller ID', () => {
     const xml = incomingTwiml(entry, config);
-    expect(xml).toContain('route=yardSign');
+    expect(xml).toContain('route=' + route);
     expect(xml).toContain('>' + landing + '</Number>');
     expect(xml).not.toContain('callerId');
-    expect(() => validateEntry({ ...config, destinations: { ...config.destinations, yardSign: original } })).toThrow();
-    expect(() => validateEntry({ ...config, destinations: { ...config.destinations, yardSign: menuLanding } })).toThrow();
-    expect(() => validateEntry({ ...config, publicNumbers: { ...config.publicNumbers, yardSign: [original, queueNumber] } })).toThrow();
+    expect(() => validateEntry({ ...config, destinations: { ...config.destinations, [route]: original } })).toThrow();
+    expect(() => validateEntry({ ...config, destinations: { ...config.destinations, [route]: menuLanding } })).toThrow();
+    expect(() => validateEntry({ ...config, publicNumbers: { ...config.publicNumbers, [route]: [original, queueNumber] } })).toThrow();
   });
   it('retries the board handoff after a queue error without posting Slack twice', async () => {
     const { context, event } = harness();
@@ -56,14 +56,14 @@ describe('live Yard Sign routing', () => {
     const client = context.getTwilioClient();
     client.calls = () => ({ fetch: async () => ({ to: entry, from: number, direction: 'inbound' }) });
     context.getTwilioClient = () => client;
-    context.enqueueYardItem = vi.fn().mockRejectedValueOnce(Error('queue busy')).mockResolvedValue(undefined);
+    context.enqueueTrackedItem = vi.fn().mockRejectedValueOnce(Error('queue busy')).mockResolvedValue(undefined);
     const post = vi.fn(async () => ({ ok: true, ts: '12345.6789', channel: context.SLACK_CHANNEL_ID }));
     const live = { ...event, route, To: landing };
     await expect(deliverProgress(context, live, post)).rejects.toThrow('queue busy');
     await deliverProgress(context, live, post);
     expect(post).toHaveBeenCalledTimes(1);
-    expect(context.enqueueYardItem).toHaveBeenCalledTimes(2);
-    expect(context.enqueueYardItem).toHaveBeenLastCalledWith(expect.objectContaining({ parent, channel: context.SLACK_CHANNEL_ID, ts: '12345.6789' }));
+    expect(context.enqueueTrackedItem).toHaveBeenCalledTimes(2);
+    expect(context.enqueueTrackedItem).toHaveBeenLastCalledWith(expect.objectContaining({ parent, channel: context.SLACK_CHANNEL_ID, ts: '12345.6789' }));
   });
 });
 

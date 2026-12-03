@@ -1,3 +1,4 @@
+import { isTrackedRoute } from './tracked-queues';
 import { createHash } from 'node:crypto';
 import type { QueryCommandOutput } from '@aws-sdk/client-dynamodb';
 import { DeleteItemCommand, DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
@@ -13,7 +14,7 @@ const callerKey = (phone?: string) => phone && /^\+[1-9]\d{7,14}$/.test(phone)
   ? 'caller/' + createHash('sha256').update(phone).digest('hex') : undefined;
 
 export async function rememberBridge(phone: string, sid: string, started: number, route?: string) {
-  const key = callerKey(phone) ?? (route === 'yardSign' ? 'caller/withheld' : undefined);
+  const key = callerKey(phone) ?? (isTrackedRoute(route) ? 'caller/withheld' : undefined);
   if (!key || !table() || !/^CA[0-9a-f]{32}$/i.test(sid)) return;
   await db.send(new UpdateItemCommand({ TableName: table(), Key: { pk: { S: key }, sk: { S: sid } },
     UpdateExpression: 'SET started = if_not_exists(started, :s), expires = :e' + (route ? ', entry_route = :r' : ''),
@@ -21,7 +22,7 @@ export async function rememberBridge(phone: string, sid: string, started: number
 }
 
 export async function endBridge(phone: string, sid: string, ended: number, route?: string) {
-  const key = callerKey(phone) ?? (route === 'yardSign' ? 'caller/withheld' : undefined);
+  const key = callerKey(phone) ?? (isTrackedRoute(route) ? 'caller/withheld' : undefined);
   if (!key || !table() || !/^CA[0-9a-f]{32}$/i.test(sid) || !Number.isFinite(ended)) return;
   try {
     await db.send(new UpdateItemCommand({ TableName: table(), Key: { pk: { S: key }, sk: { S: sid } },
@@ -30,16 +31,16 @@ export async function endBridge(phone: string, sid: string, ended: number, route
   } catch (e) { if ((e as Error).name !== 'ConditionalCheckFailedException') throw e; }
 }
 
-export async function mightBeBridged(event: NormalizedEvent, route?: 'yardSign') {
-  const key = callerKey(event.caller_phone_e164) ?? (process.env.YARD_SIGN_LANDING ? 'caller/withheld' : undefined);
+export async function mightBeBridged(event: NormalizedEvent, trackedOnly?: boolean) {
+  const key = callerKey(event.caller_phone_e164) ?? (process.env.YARD_SIGN_LANDING || process.env.TRUCK_LANDING ? 'caller/withheld' : undefined);
   if (!key || !table()) return false;
   const time = event.ringing_start_time_ms || event.event_ts_ms;
   let cursor;
   do {
     const page: QueryCommandOutput = await db.send(new QueryCommand({ TableName: table(), ConsistentRead: true,
       KeyConditionExpression: 'pk = :k', FilterExpression: '(started BETWEEN :lo AND :hi) AND (attribute_not_exists(ended) OR ended >= :ring)' +
-        (route ? ' AND entry_route = :route' : ''), Select: 'COUNT',
-      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key }, ...(route ? { ':route': { S: route } } : {}),
+        (trackedOnly ? ' AND entry_route IN (:yard, :truck)' : ''), Select: 'COUNT',
+      ExclusiveStartKey: cursor, ExpressionAttributeValues: { ':k': { S: key }, ...(trackedOnly ? { ':yard': { S: 'yardSign' }, ':truck': { S: 'truck' } } : {}),
         ':ring': { N: String(time - 3000) }, ':lo': { N: String(time - fourHours) }, ':hi': { N: String(time + 2000) } } }));
     if (page.Count) return true;
     cursor = page.LastEvaluatedKey;

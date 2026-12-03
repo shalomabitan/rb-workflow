@@ -2,7 +2,8 @@ import { incomingMessage, EntryRoute, isEntryRoute } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
 import { postSlackMessage } from './slack';
 import type { SlackReceipt } from './first-number-link';
-import type { YardItemJob } from './public-yard-item';
+import { isTrackedRoute, trackedQueues } from './tracked-queues';
+import type { TrackedItemJob } from './tracked-queue-item';
 
 interface ParentCall {
   to: string;
@@ -43,7 +44,7 @@ interface Context {
   SLACK_BOT_TOKEN: string;
   SLACK_CHANNEL_ID: string;
   rememberBridge?(phone: string, sid: string, started: number, route?: EntryRoute): Promise<void>;
-  enqueueYardItem?(job: YardItemJob): Promise<void>;
+  enqueueTrackedItem?(job: TrackedItemJob): Promise<void>;
   getTwilioClient(): Client;
 }
 
@@ -82,11 +83,11 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
       callerName: parent.callerName || undefined, landing: event.To, initiated: Date.parse(event.Timestamp) });
   }
   async function openItem(delivery: Delivery) {
-    if (event.route !== 'yardSign') return;
-    if (!context.enqueueYardItem || !delivery.ts || delivery.route !== event.route || delivery.channel !== claim.channel ||
+    if (!isTrackedRoute(event.route)) return;
+    if (!context.enqueueTrackedItem || !delivery.ts || delivery.route !== event.route || delivery.channel !== claim.channel ||
         delivery.childSid !== event.CallSid || delivery.entry !== parent.to || delivery.caller !== parent.from ||
-        !delivery.initiated) throw Error('Cannot confirm early Yard Sign alert');
-    await context.enqueueYardItem({ kind: 'open-yard-sign-item', parent: event.ParentCallSid, channel: delivery.channel,
+        !delivery.initiated) throw Error('Cannot confirm early tracked queue alert');
+    await context.enqueueTrackedItem({ kind: trackedQueues[event.route].job, parent: event.ParentCallSid, channel: delivery.channel,
       ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated });
   }
   try {
