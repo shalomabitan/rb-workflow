@@ -35,7 +35,7 @@ describe('Twilio entry routing', () => {
   });
 });
 
-describe.each([['yardSign', '+18449228339'], ['truck', '+18668528339']] as const)(
+describe.each([['yardSign', '+18449228339'], ['truck', '+18668528339'], ['radius', '+19093590134'], ['radius', '+18442028339']] as const)(
   'live %s routing', (route, original) => {
   const entry = '+12125550330', landing = '+12125550331';
   const publicRoutes = { [original]: route, [queueNumber]: 'queue111' as const };

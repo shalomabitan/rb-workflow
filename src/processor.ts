@@ -20,7 +20,8 @@ import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
-import { openTrackedItem, TrackedItemJob } from './tracked-queue-item';
+import { configuredTrackedLandings } from './tracked-queues';
+import { isTrackedItemJob, openTrackedItem, TrackedItemJob } from './tracked-queue-item';
 import { turnBulbOff } from './lifx';
 
 // ===================
@@ -375,9 +376,9 @@ async function processEvent(
     (isNewCall && await holdPrivateNotice(event));
 
   const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
-  const trackedLanding = !!event.callee_phone_e164 &&
-    [process.env.YARD_SIGN_LANDING, process.env.TRUCK_LANDING].includes(event.callee_phone_e164);
-  const possibleTrackedCall = reviewNotice && (process.env.YARD_SIGN_LANDING || process.env.TRUCK_LANDING) &&
+  const landings = configuredTrackedLandings();
+  const trackedLanding = !!event.callee_phone_e164 && landings.includes(event.callee_phone_e164);
+  const possibleTrackedCall = reviewNotice && landings.length > 0 &&
     await mightBeBridged(event, true);
   // The signed dial callback opens the tracked queue item. Zoom member events can
   // first identify the shared overflow queue, so wait for history to assign those.
@@ -484,7 +485,7 @@ export function createProcessorHandler(deps: ProcessorDependencies) {
       const startedAt = Date.now();
       try {
         const event = JSON.parse(record.body) as NormalizedEvent | VerifiedQueueOutcome | TrackedItemJob;
-        if ('kind' in event && (event.kind === 'open-yard-sign-item' || event.kind === 'open-truck-item')) {
+        if ('kind' in event && isTrackedItemJob(event)) {
           await openTrackedItem(event);
           continue;
         }

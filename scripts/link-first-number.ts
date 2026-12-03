@@ -1,7 +1,7 @@
 // Usage: npm run link:first-number -- YYYY-MM-DD [--apply]. The date is UTC.
 // Reads complete neighboring days so calls across midnight can disqualify a match.
 import { firstQueueNode, ZoomElement } from '../src/zoom-alert-update';
-import { isTrackedRoute, trackedQueues } from '../src/tracked-queues';
+import { hasPublicNumber, isTrackedRoute, trackedQueues } from '../src/tracked-queues';
 import { EntryRoute } from '../src/incoming-alerts';
 import { verifiedOutcomeRank } from '../src/types';
 import type { TrackedQueueOutcome } from '../src/first-number-link';
@@ -307,17 +307,17 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       const result = completedOutcome({ call_id: arrival.call_id, forwarded_by_extension_number: tracked.extension,
         monday_item_id: '', created_at_ms: Date.parse(arrival.start_time!) }, arrival, path, Date.now(), { extension: tracked.extension, number: landing });
       if (!result) return;
-      const overflow = reachedQueueOverflow(arrival.call_id, path, route === 'truck');
+      const overflow = reachedQueueOverflow(arrival.call_id, path, route === 'truck' || route === 'radius');
       return { status: result.status, overflow };
     },
-    finishTrackedQueue: async (zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome) => {
-      if (!tracked) throw Error('Missing tracked queue');
+    finishTrackedQueue: async (zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome, numberCalled: string) => {
+      if (!tracked || !hasPublicNumber(tracked, numberCalled)) throw Error('Invalid tracked queue origin');
       const saved = await getSupabaseClient().from('rb_calls').update({ status: result.status,
         route_kind: result.overflow ? 'OVERFLOW' : 'MAIN', forwarded_by_name: tracked.name,
         forwarded_by_extension_number: tracked.extension, last_event_rank: verifiedOutcomeRank, last_event_ts_ms: ended })
         .eq('call_id', zoomId).eq('monday_item_id', item).eq('slack_parent_ts', ts).select('call_id').single();
       if (saved.error || saved.data.call_id !== zoomId) throw Error('tracked queue call ownership changed');
-      await finishTrackedQueueItem(boardToken, item, zoomId, tracked.publicNumber, tracked.name, result.status, result.overflow);
+      await finishTrackedQueueItem(boardToken, item, zoomId, numberCalled, tracked.name, result.status, result.overflow);
     },
     menuQueue: async (arrival: QueueArrival) => {
       const id = arrival.call_history_uuid || arrival.id;

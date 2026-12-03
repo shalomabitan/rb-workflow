@@ -1,6 +1,6 @@
 import { EntryRoute, isEntryRoute } from './incoming-alerts';
 
-import { isTrackedRoute, trackedQueues } from './tracked-queues';
+import { hasPublicNumber, isTrackedRoute, trackedQueues } from './tracked-queues';
 
 type RoutingTable = Readonly<Record<string, EntryRoute>>;
 export interface EntrySettings {
@@ -49,8 +49,8 @@ export function validateEntry(settings: EntrySettings): void {
   for (const [entry, route] of active) {
     if (isTrackedRoute(route)) {
       const numbers = settings.publicNumbers?.[route];
-      if (numbers?.length !== 1 || numbers[0] !== trackedQueues[route].publicNumber) {
-        throw Error(trackedQueues[route].name + ' needs its dedicated public number');
+      if (!numbers?.length || !numbers.every(number => hasPublicNumber(trackedQueues[route], number))) {
+        throw Error(trackedQueues[route].name + ' has an invalid public number assignment');
       }
     }
     if (!phone.test(entry) || !isEntryRoute(route)) throw new Error('Invalid entry route');

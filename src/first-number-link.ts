@@ -1,4 +1,4 @@
-import { isTrackedRoute, trackedQueues } from './tracked-queues';
+import { hasPublicNumber, isTrackedRoute, trackedQueues } from './tracked-queues';
 import { EntryRoute, incomingMessage } from './incoming-alerts';
 import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
 import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
@@ -86,7 +86,7 @@ interface LinkServices {
   trackedQueueOutcome?(call: QueueArrival, landing: string): Promise<TrackedQueueOutcome | undefined>;
   earlyTrackedItem?(parent: string, alert: PostedAlert): Promise<TrackedItemReceipt | undefined>;
   isTrackedItemArchived?(item: string): Promise<boolean>;
-  finishTrackedQueue?(zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome): Promise<void>;
+  finishTrackedQueue?(zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome, numberCalled: string): Promise<void>;
   menuQueue?(call: QueueArrival): Promise<QueueIdentity | undefined>;
   itemForZoomCall(id: string): Promise<string | undefined>;
   workflowOwner(id: string): Promise<{ slack_parent_ts?: string | null; monday_item_id?: string | null } | null>;
@@ -158,7 +158,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   let trackedOutcome: TrackedQueueOutcome | undefined;
   let routedQueue: QueueIdentity | undefined;
   if (tracked) {
-    if (queueExt !== tracked.extension || origin.callee_did_number !== tracked.publicNumber ||
+    if (queueExt !== tracked.extension || !hasPublicNumber(tracked, origin.callee_did_number) ||
         !services.trackedQueueOutcome || !services.finishTrackedQueue) throw Error('Incomplete tracked queue configuration');
     trackedOutcome = await services.trackedQueueOutcome(arrival, leg.landing);
     if (!trackedOutcome) return 'awaiting-history';
@@ -201,7 +201,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     if (!/^\d+$/.test(item)) throw Error('Invalid created Monday item ID');
   }
   await services.bindItem(leg.parentSid, zoomId, item);
-  if (trackedOutcome) await services.finishTrackedQueue!(zoomId, item, ts, ended, trackedOutcome);
+  if (trackedOutcome) await services.finishTrackedQueue!(zoomId, item, ts, ended, trackedOutcome, origin.callee_did_number);
   if (alreadyLinked) return 'already-linked';
   const linked = incomingMessage({ ...finalCall, mondayItemId: item });
   const result = await services.edit(channel, ts, linked);
