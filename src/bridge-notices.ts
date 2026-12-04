@@ -10,7 +10,7 @@ const table = () => process.env.BRIDGE_NOTICE_TABLE;
 const days = (n: number) => Math.floor(Date.now() / 1000) + n * 86400;
 const fourHours = 4 * 3600_000;
 const pendingKey = (id: string) => ({ pk: { S: 'pending' }, sk: { S: id } });
-const callerKey = (phone?: string) => phone && /^\+[1-9]\d{7,14}$/.test(phone)
+export const callerKey = (phone?: string) => phone && /^\+[1-9]\d{7,14}$/.test(phone)
   ? 'caller/' + createHash('sha256').update(phone).digest('hex') : undefined;
 
 export async function rememberBridge(phone: string, sid: string, started: number, route?: string, atMainEntry = false) {

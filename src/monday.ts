@@ -214,11 +214,21 @@ export async function updateLiveMainItem(token: string, item: string, source: st
   if (!answered && !overflow) return;
   if (await isIncomingItemArchived(token, item)) return;
   const routing = await readRoutingValues(token, item);
-  if (routing.zoomId || routing.source !== source) return;
+  if (routing.zoomId || (routing.source !== source && !(source === 'Main' && routing.source === '111'))) return;
   const changes: Record<string, unknown> = {};
   if (answered && routing.status === 'RINGING') changes[MONDAY_COLUMNS.CALL_STATUS] = { label: 'ANSWERED' };
   if (overflow && routing.queue === 'MAIN') changes[MONDAY_COLUMNS.CALL_QUEUE] = { label: 'OVERFLOW' };
   if (Object.keys(changes).length) await changeMultipleColumnValues(token, item, changes);
+}
+
+export async function labelRingingPostcard(token: string, item: string): Promise<boolean> {
+  if (await isIncomingItemArchived(token, item)) return false;
+  const routing = await readRoutingValues(token, item);
+  if (routing.zoomId || !['Main', '111'].includes(routing.source || '')) return false;
+  if (routing.queue !== '111' || routing.source !== '111') {
+    await changeMultipleColumnValues(token, item, { [MONDAY_COLUMNS.CALL_QUEUE]: { label: '111' }, [MONDAY_COLUMNS.SOURCE]: '111' });
+  }
+  return true;
 }
 
 export async function linkPrivateYardSignItem(token: string, itemId: string, zoomId: string,

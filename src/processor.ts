@@ -21,7 +21,8 @@ import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } fro
 import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
 import { configuredTrackedLandings, mainItemRoutes } from './tracked-queues';
-import { isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
+import { applyEarlyPostcard, isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
+import { observePostcardRing } from './live-postcards';
 import { turnBulbOff } from './lifx';
 
 // ===================
@@ -327,6 +328,8 @@ async function processEvent(
   const callId = event.call_id;
   const eventType = event.event_type;
 
+  const postcard = await observePostcardRing(event);
+  if (postcard) await applyEarlyPostcard(postcard.parent);
   const existingCall = await getCallRecord(supabase, callId);
 
   const queue = existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;

@@ -40,6 +40,8 @@ export interface PostedAlert {
   initiated?: number;
   earlyItem?: boolean;
   postedItem?: string;
+  postedPostcard?: string;
+  awaitingPostcard?: boolean;
   receipt?: SlackReceipt;
 }
 
@@ -144,6 +146,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const expected = incomingMessage(call);
   // An in-flight call may still have the exact pre-deployment notification.
   const allowedOriginals = new Set([expected]);
+  if (earlyMain && route === 'queue111' && alert.awaitingPostcard) {
+    allowedOriginals.add(incomingMessage({ ...call, awaitingPostcard: true, mondayItemId: alert.postedItem }));
+  }
+  if (earlyMain && route === 'queue111' && alert.postedPostcard && publicNumbers.includes(alert.postedPostcard) &&
+      isPostcardNumber(alert.postedPostcard)) {
+    allowedOriginals.add(incomingMessage({ ...call, verifiedNumberCalled: alert.postedPostcard, mondayItemId: alert.postedItem }));
+  }
   if (earlyMain && alert.postedItem && /^\d+$/.test(alert.postedItem)) {
     allowedOriginals.add(incomingMessage({ ...call, mondayItemId: alert.postedItem }));
     allowedOriginals.add(incomingMessage({ ...call, earlyItem: false, mondayItemId: alert.postedItem }));
