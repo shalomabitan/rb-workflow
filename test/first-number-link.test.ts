@@ -56,6 +56,7 @@ describe('postcard attribution', () => {
     expect(services.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!),
       { status: 'ENDED', overflow: true }, number, expect.objectContaining({ name: menu ? 'Main IVR' : '111' }));
     expect(services.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
+    expect(services.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining('https://abi-construction-inc.monday.com/boards/18393063747/pulses/77'));
     services.earlyTrackedItem.mockResolvedValue({ item: '99', caller, channel: 'test', ts });
     expect(await run()).toBe('workflow-conflict');
     expect(services.createOnce).not.toHaveBeenCalled();

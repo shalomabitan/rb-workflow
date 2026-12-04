@@ -134,7 +134,7 @@ describe('one Twilio parent per original call', () => {
     await deliverProgress(context, { ...event, route }, post);
     await deliverProgress(context, { ...event, route }, post);
     expect(post).toHaveBeenCalledOnce();
-    expect(post.mock.calls[0][1].text).toContain('/pulses/42');
+    expect(post.mock.calls[0][1].text).toContain('https://abi-construction-inc.monday.com/boards/18393063747/pulses/42');
     expect(rows.get('incoming-' + parent)).toMatchObject({ earlyItem: true, postedItem: '42' });
     expect(vi.mocked(context.enqueueTrackedItem).mock.calls.map(([job]) => [job.prepare, job.postedItem]))
       .toEqual([[true, undefined], [undefined, '42'], [undefined, '42']]);

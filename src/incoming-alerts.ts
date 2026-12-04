@@ -17,6 +17,7 @@ export interface IncomingCall {
   verifiedNumberCalled?: string;
   callerName?: string;
   mondayItemId?: string;
+  earlyItem?: boolean;
   // First actual queue, verified by Zoom. Overflow and later transfers belong in the thread.
   firstQueue?: { name: string; kind: string };
 }
@@ -28,7 +29,8 @@ function slackText(value: string): string {
 export function incomingMessage(call: IncomingCall): string {
   const name = call.callerName ? slackText(call.callerName) : undefined;
   const phone = slackText(call.callerNumber || 'Unknown');
-  const itemUrl = call.mondayItemId ? getMondayItemUrl(call.mondayItemId) : undefined;
+  // Monday's authenticated board URL belongs to the abi-construction-inc workspace.
+  const itemUrl = call.mondayItemId ? getMondayItemUrl(call.mondayItemId, call.earlyItem ? 'abi-construction-inc' : undefined) : undefined;
   if (isTrackedRoute(call.route)) return formatNewCallMessage(phone, name, trackedQueues[call.route].name, 'MAIN', itemUrl);
   if (isPostcardNumber(call.verifiedNumberCalled)) {
     return formatNewCallMessage(phone, name, '111', 'MAIN', itemUrl);
