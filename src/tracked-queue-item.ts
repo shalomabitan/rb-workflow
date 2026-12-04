@@ -108,7 +108,7 @@ export async function openTrackedItem(job: TrackedItemJob) {
   if (receipt.channel !== job.channel || receipt.ts !== job.ts || receipt.caller !== job.caller) throw Error('tracked queue receipt mismatch');
   const rows = main ? await ledger(job.parent, route) : [];
   if (job.postedItem !== receipt.item && !rows.some(row => row.sk.S === 'linked')) {
-    const text = incomingMessage({ route, callerName: job.name, callerNumber: job.caller, mondayItemId: receipt.item });
+    const text = incomingMessage({ route, callerName: job.name, callerNumber: job.caller, mondayItemId: receipt.item, earlyItem: main });
     const edit = await updateSlackMessage(process.env.SLACK_BOT_TOKEN!, job.channel, job.ts, text);
     if (!edit.ok || edit.ts !== job.ts) throw Error('Could not link the original tracked queue alert');
   }

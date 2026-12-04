@@ -140,12 +140,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       allLegs.some(other => other.childSid !== leg.childSid && origins.some(row => possibleOrigin(other, row))) ||
       !await services.forwardedTo(origin, alert.entry)) return 'unverified-origin';
   const ts = alert.ts!;
-  const call = { route, callerNumber: leg.caller, callerName: alert.callerName };
+  const call = { route, callerNumber: leg.caller, callerName: alert.callerName, earlyItem: earlyMain };
   const expected = incomingMessage(call);
   // An in-flight call may still have the exact pre-deployment notification.
   const allowedOriginals = new Set([expected]);
   if (earlyMain && alert.postedItem && /^\d+$/.test(alert.postedItem)) {
     allowedOriginals.add(incomingMessage({ ...call, mondayItemId: alert.postedItem }));
+    allowedOriginals.add(incomingMessage({ ...call, earlyItem: false, mondayItemId: alert.postedItem }));
   }
   if (route === 'queue111') allowedOriginals.add(expected.replace('> *Queue:* Main (MAIN)', '> *Queue:* 111 (MAIN)'));
   let originalText: string;

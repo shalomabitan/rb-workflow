@@ -18,8 +18,8 @@ import { isPostcardNumber } from './postcards';
 export const MONDAY_BOARD_ID = '18393063747';
 export const MONDAY_WORKSPACE = 'roofbuddy';
 
-export function getMondayItemUrl(itemId: string): string {
-  return `https://${MONDAY_WORKSPACE}.monday.com/boards/${MONDAY_BOARD_ID}/pulses/${itemId}`;
+export function getMondayItemUrl(itemId: string, workspace = MONDAY_WORKSPACE): string {
+  return `https://${workspace}.monday.com/boards/${MONDAY_BOARD_ID}/pulses/${itemId}`;
 }
 
 export const MONDAY_COLUMNS = {

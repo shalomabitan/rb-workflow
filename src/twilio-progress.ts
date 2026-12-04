@@ -112,7 +112,7 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
     }
   }
   const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined,
-    mondayItemId: claim.postedItem });
+    mondayItemId: claim.postedItem, earlyItem: claim.earlyItem });
   const result = await post(context.SLACK_BOT_TOKEN, {
     channel: claim.channel, text, unfurl_links: false,
     metadata: { event_type: 'roofbuddy_incoming_call', event_payload: { parent_call_sid: event.ParentCallSid } },
