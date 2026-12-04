@@ -122,6 +122,28 @@ function harness() {
 }
 
 describe('one Twilio parent per original call', () => {
+  it.each(['queue111', 'receptionist'] as const)('prepares one ringing item for %s and sends the first Slack post with its URL', async route => {
+    const { context, event, rows } = harness();
+    const original = route === 'queue111' ? '+18553028339' : '+18778528339';
+    context.ENTRY_SETTINGS = JSON.stringify({ ingress: { [queueNumber]: route }, advertised: { [original]: route },
+      destinations: { [route]: queueLanding }, publicNumbers: { [route]: [original] } });
+    context.rememberBridge = vi.fn(async () => true);
+    context.enqueueTrackedItem = vi.fn(async () => {});
+    context.preparedBeforeAlert = vi.fn(async () => '42');
+    const post = vi.fn().mockResolvedValue({ ok: true, channel: context.SLACK_CHANNEL_ID, ts: '42.1' });
+    await deliverProgress(context, { ...event, route }, post);
+    await deliverProgress(context, { ...event, route }, post);
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][1].text).toContain('/pulses/42');
+    expect(rows.get('incoming-' + parent)).toMatchObject({ earlyItem: true, postedItem: '42' });
+    expect(vi.mocked(context.enqueueTrackedItem).mock.calls.map(([job]) => [job.prepare, job.postedItem]))
+      .toEqual([[true, undefined], [undefined, '42'], [undefined, '42']]);
+    context.preparedBeforeAlert = vi.fn().mockRejectedValue(Error('board still creating'));
+    await deliverProgress(context, { ...event, route, ParentCallSid: 'CA' + 'd'.repeat(32) }, post);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1][1].text).not.toContain('/pulses/');
+    expect(context.enqueueTrackedItem).toHaveBeenLastCalledWith(expect.objectContaining({ ts: '42.1', postedItem: undefined }));
+  });
   it('saves the exact first-number post receipt only after Slack confirms its channel and timestamp', async () => {
     const { context, event, rows } = harness();
     const original = '+18555550100';

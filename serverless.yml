@@ -245,6 +245,13 @@ resources:
                   Resource: !GetAtt BridgeNoticeTable.Arn
 
                 - Effect: Allow
+                  Action: dynamodb:GetItem
+                  Resource: !GetAtt BridgeNoticeTable.Arn
+                  Condition:
+                    ForAllValues:StringLike:
+                      'dynamodb:LeadingKeys': ['queue111/public/*', 'receptionist/public/*']
+
+                - Effect: Allow
                   Action: sqs:SendMessage
                   Resource: !GetAtt EventsQueue.Arn
 

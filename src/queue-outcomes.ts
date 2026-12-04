@@ -16,6 +16,8 @@ interface PathLeg {
   callee_ext_type?: string;
   callee_ext_number?: string;
   result?: string;
+  event?: string;
+  callee_did_number?: string;
   end_time?: string;
 }
 
@@ -39,15 +41,19 @@ const answered = new Set(['answered', 'accepted', 'connected', 'call_connected',
 const unanswered = new Set(['missed', 'abandoned', 'no_answer', 'ring_timeout', 'rejected', 'busy',
   'voicemail', 'canceled', 'cancelled', 'unconnected', 'call_failed']);
 
-function matchesOrigin(call: PendingCall, row: QueueArrival, landing?: { extension: string; number: string }) {
+interface Landing { extension: string; number: string; entryType?: 'call_queue' | 'auto_receptionist' }
+function matchesOrigin(call: PendingCall, row: QueueArrival, landing?: Landing) {
   const queue = call.forwarded_by_extension_number;
+  if (landing?.entryType) return row.call_id === call.call_id && row.direction === 'inbound' &&
+    row.callee_ext_type === landing.entryType && row.callee_ext_number === landing.extension &&
+    queue === landing.extension && row.callee_did_number === landing.number;
   return needsVerifiedOutcome(queue) && row.call_id === call.call_id && row.direction === 'inbound' &&
     row.callee_ext_type === 'call_queue' && row.callee_ext_number === queue &&
     (publicNumbers[queue].includes(row.callee_did_number || '') ||
       (landing?.extension === queue && row.callee_did_number === landing.number));
 }
 
-export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number, landing?: { extension: string; number: string }):
+export function completedOutcome(call: PendingCall, row: QueueArrival, path: CompletedPath, now: number, landing?: Landing):
     VerifiedQueueOutcome | undefined {
   if (!matchesOrigin(call, row, landing) || !matchesOrigin(call, path, landing) ||
       path.callee_did_number !== row.callee_did_number) return;
@@ -61,10 +67,13 @@ export function completedOutcome(call: PendingCall, row: QueueArrival, path: Com
   if (!result || (pathResult && result !== pathResult) || (!answered.has(result) && !unanswered.has(result))) return;
   const sameCall = legs.filter(leg => leg.call_id === call.call_id);
   if (!sameCall.length || sameCall.some(leg => !leg.end_time || !(Date.parse(leg.end_time) <= ended))) return;
-  const pickedUp = sameCall.some(leg => ['user', 'pstn', 'external'].includes(leg.callee_ext_type || '') &&
+  const pickedUp = sameCall.some(leg => (['user', 'pstn', 'external'].includes(leg.callee_ext_type || '') ||
+    (leg.event === 'overflow' && !leg.callee_ext_type && /^\+?\d{8,15}$/.test(leg.callee_did_number || ''))) &&
     answered.has(leg.result?.toLowerCase() || ''));
+  // A receptionist accepts the greeting even when the caller hangs up. The subscriber-facing leg determines pickup.
+  const connected = pickedUp || (!landing?.entryType && answered.has(result));
   return { kind: 'verified-queue-outcome', call_id: call.call_id, queue: call.forwarded_by_extension_number,
-    item: String(call.monday_item_id), ended, status: answered.has(result) || pickedUp ? 'ENDED' : 'MISSED' };
+    item: String(call.monday_item_id), ended, status: connected ? 'ENDED' : 'MISSED' };
 }
 
 async function pendingCalls(): Promise<PendingCall[]> {

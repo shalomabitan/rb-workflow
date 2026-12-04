@@ -2,7 +2,7 @@ import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { createHmac, createHash } from 'crypto';
 import parsePhoneNumber, { CountryCode } from 'libphonenumber-js';
-import { ZoomPayload, NormalizedEvent, loadConfig, Config, CallHistoryPayload, EVENT_RANKS, needsVerifiedOutcome } from './types';
+import { ZoomPayload, NormalizedEvent, loadConfig, Config, CallHistoryPayload, EVENT_RANKS, needsVerifiedOutcome, verifiedOutcomeRank } from './types';
 import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { updateMondayCallSummary, CallSummary, STATUS_LABELS } from './monday';
 import { lightBulbRed, turnBulbOff } from './lifx';
@@ -195,13 +195,13 @@ async function pushCallSummaryToMonday(
       .eq('call_id', callId),
     supabase
       .from('rb_calls')
-      .select('monday_item_id, status, forwarded_by_extension_number')
+      .select('monday_item_id, status, forwarded_by_extension_number, last_event_rank')
       .eq('call_id', callId)
       .maybeSingle(),
   ]);
 
   if (callResult.error) throw callResult.error;
-  if (needsVerifiedOutcome(callResult.data?.forwarded_by_extension_number)) {
+  if (needsVerifiedOutcome(callResult.data?.forwarded_by_extension_number) || callResult.data?.last_event_rank === verifiedOutcomeRank) {
     return { updated: false, error: 'Waiting for the whole queue call outcome' };
   }
   if (logsResult.error) {

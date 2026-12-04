@@ -26,6 +26,7 @@ export const MONDAY_COLUMNS = {
   CALLER_PHONE: 'phone_mkyxe5hs',
   INCOMING_DATE: 'date_mkyxac2p',
   CALL_STATUS: 'status',
+  ACTION_CALL: 'link_mkyzpy9v',
   CALL_QUEUE: 'color_mkz5s61c',
   SOURCE: 'text_mkyxbg9c',
   NUMBER_CALLED: 'phone_mkyxcxzk',
@@ -129,7 +130,7 @@ async function readRoutingValues(apiToken: string, itemId: string) {
   const query = 'query($id:ID!, $cols:[String!]!){items(ids:[$id]){board{id} column_values(ids:$cols){id text}}}';
   const response = await fetch('https://api.monday.com/v2', { method: 'POST', headers: {
     'Content-Type': 'application/json', Authorization: apiToken }, body: JSON.stringify({ query,
-    variables: { id: itemId, cols: [MONDAY_COLUMNS.NUMBER_CALLED, MONDAY_COLUMNS.ZOOM_CALL_ID, MONDAY_COLUMNS.CALL_QUEUE, MONDAY_COLUMNS.SOURCE] } }) });
+    variables: { id: itemId, cols: [MONDAY_COLUMNS.NUMBER_CALLED, MONDAY_COLUMNS.ZOOM_CALL_ID, MONDAY_COLUMNS.CALL_QUEUE, MONDAY_COLUMNS.SOURCE, MONDAY_COLUMNS.CALL_STATUS] } }) });
   if (!response.ok) throw Error('Could not verify the incoming call item');
   const result = await response.json() as { errors?: unknown[]; data?: { items: { board: { id: string };
     column_values: { id: string; text: string | null }[] }[] } };
@@ -138,7 +139,7 @@ async function readRoutingValues(apiToken: string, itemId: string) {
   if (result.errors?.length || item?.board.id !== MONDAY_BOARD_ID || !value(MONDAY_COLUMNS.ZOOM_CALL_ID) ||
       !value(MONDAY_COLUMNS.NUMBER_CALLED)) throw Error('Cannot verify routing on the existing item');
   return { zoomId: value(MONDAY_COLUMNS.ZOOM_CALL_ID)?.text, number: value(MONDAY_COLUMNS.NUMBER_CALLED)?.text,
-    queue: value(MONDAY_COLUMNS.CALL_QUEUE)?.text, source: value(MONDAY_COLUMNS.SOURCE)?.text };
+    queue: value(MONDAY_COLUMNS.CALL_QUEUE)?.text, source: value(MONDAY_COLUMNS.SOURCE)?.text, status: value(MONDAY_COLUMNS.CALL_STATUS)?.text };
 }
 
 export async function isIncomingItemArchived(apiToken: string, itemId: string): Promise<boolean> {
@@ -154,6 +155,25 @@ export async function isIncomingItemArchived(apiToken: string, itemId: string): 
   if (result.errors?.length || item?.id !== itemId || item.board?.id !== MONDAY_BOARD_ID ||
       !['active', 'archived'].includes(item.state)) throw Error('Cannot verify incoming item state');
   return item.state === 'archived';
+}
+
+// SuperForm creates a unique instance for each board item. Read the link the app actually issued.
+export async function actionCallState(token: string, id: string): Promise<'ready' | 'pending' | 'archived'> {
+  const query = 'query($id:ID!, $col:String!){items(ids:[$id],exclude_nonactive:false){id state board{id} column_values(ids:[$col]){... on LinkValue{url}}}}';
+  const response = await fetch('https://api.monday.com/v2', { method: 'POST', signal: AbortSignal.timeout(4000),
+    headers: { Authorization: token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables: { id, col: MONDAY_COLUMNS.ACTION_CALL } }) });
+  if (!response.ok) throw Error('Could not check Action Call: HTTP ' + response.status);
+  const result = await response.json() as { errors?: unknown[]; data?: { items: {
+    id: string; state: string; board: { id: string }; column_values: { url?: string | null }[] }[] } };
+  const item = result.data?.items[0];
+  if (result.errors?.length || item?.id !== id || item.board.id !== MONDAY_BOARD_ID) throw Error('Could not verify Action Call item');
+  if (item.state === 'archived' || item.state === 'deleted') return 'archived';
+  const raw = item.column_values[0]?.url;
+  if (!raw) return 'pending';
+  const url = new URL(raw);
+  if (url.origin !== 'https://superform.spot-nik.com' || !/^\/instance\/[^/]+\/?$/.test(url.pathname)) throw Error('Unexpected Action Call destination');
+  return 'ready';
 }
 
 export async function ensureNumberCalled(apiToken: string, itemId: string, zoomId: string, number: string) {
@@ -176,16 +196,29 @@ export async function ensureNumberCalled(apiToken: string, itemId: string, zoomI
 }
 
 export async function finishTrackedQueueItem(token: string, item: string, zoomId: string, number: string,
-  source: string, status: 'MISSED' | 'ENDED', overflow: boolean) {
+  source: string, status: 'MISSED' | 'ENDED', overflow: boolean, initialSource = source) {
   const before = await readRoutingValues(token, item);
   const called = (before.number || '').replace(/\D/g, '');
-  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) || before.source !== source ||
+  if (!/^\d+$/.test(zoomId) || (before.zoomId && before.zoomId !== zoomId) ||
+      (before.source !== source && before.source !== initialSource) ||
       (called && ![number.slice(1), number.slice(2)].includes(called))) {
     throw Error('Cannot verify public tracked queue board item');
   }
   await changeMultipleColumnValues(token, item, { [MONDAY_COLUMNS.ZOOM_CALL_ID]: zoomId,
     [MONDAY_COLUMNS.NUMBER_CALLED]: { phone: number, countryShortName: 'US' }, [MONDAY_COLUMNS.SOURCE]: source,
-    [MONDAY_COLUMNS.CALL_STATUS]: { label: status }, [MONDAY_COLUMNS.CALL_QUEUE]: { label: overflow ? 'OVERFLOW' : 'MAIN' } });
+    ...(!before.status || ['RINGING', 'ANSWERED', 'MISSED', 'ENDED'].includes(before.status) ? { [MONDAY_COLUMNS.CALL_STATUS]: { label: status } } : {}),
+    [MONDAY_COLUMNS.CALL_QUEUE]: { label: isPostcardNumber(number) ? '111' : overflow ? 'OVERFLOW' : 'MAIN' } });
+}
+
+export async function updateLiveMainItem(token: string, item: string, source: string, answered: boolean, overflow: boolean) {
+  if (!answered && !overflow) return;
+  if (await isIncomingItemArchived(token, item)) return;
+  const routing = await readRoutingValues(token, item);
+  if (routing.zoomId || routing.source !== source) return;
+  const changes: Record<string, unknown> = {};
+  if (answered && routing.status === 'RINGING') changes[MONDAY_COLUMNS.CALL_STATUS] = { label: 'ANSWERED' };
+  if (overflow && routing.queue === 'MAIN') changes[MONDAY_COLUMNS.CALL_QUEUE] = { label: 'OVERFLOW' };
+  if (Object.keys(changes).length) await changeMultipleColumnValues(token, item, changes);
 }
 
 export async function linkPrivateYardSignItem(token: string, itemId: string, zoomId: string,

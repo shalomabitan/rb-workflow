@@ -1,8 +1,8 @@
 import { incomingMessage, EntryRoute, isEntryRoute } from './incoming-alerts';
-import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
+import { EntrySettings, opensMainItem, publicNumbersFor, validateEntry } from './twilio-entry';
 import { postSlackMessage } from './slack';
 import type { SlackReceipt } from './first-number-link';
-import { isTrackedRoute, trackedQueues } from './tracked-queues';
+import { isMainItemRoute, isTrackedRoute, itemRoutes, MainItemRoute } from './tracked-queues';
 import type { TrackedItemJob } from './tracked-queue-item';
 
 interface ParentCall {
@@ -24,7 +24,7 @@ interface ProgressEvent {
 
 type Delivery = { state: 'posting' | 'posted'; route: EntryRoute; channel: string; ts?: string;
   entry?: string; childSid?: string; caller?: string; callerName?: string; landing?: string; initiated?: number;
-  receipt?: SlackReceipt };
+  receipt?: SlackReceipt; earlyItem?: boolean; postedItem?: string };
 interface Documents {
   create(options: { uniqueName: string; data: Delivery; ttl: number }): Promise<unknown>;
   (name: string): {
@@ -43,7 +43,8 @@ interface Context {
   SYNC_SERVICE_SID: string;
   SLACK_BOT_TOKEN: string;
   SLACK_CHANNEL_ID: string;
-  rememberBridge?(phone: string, sid: string, started: number, route?: EntryRoute): Promise<void>;
+  rememberBridge?(phone: string, sid: string, started: number, route?: EntryRoute): Promise<boolean | void>;
+  preparedBeforeAlert?(parent: string, route: MainItemRoute, caller: string, channel: string): Promise<string | undefined>;
   enqueueTrackedItem?(job: TrackedItemJob): Promise<void>;
   getTwilioClient(): Client;
 }
@@ -72,23 +73,24 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   if (parent.direction !== 'inbound' || !Object.hasOwn(settings.ingress, parent.to) ||
       settings.ingress[parent.to] !== event.route) throw new Error('Parent call does not match the entry route');
 
-  await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp), event.route);
+  const earlyEntry = await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp), event.route);
   const documents = client.sync.v1.services(context.SYNC_SERVICE_SID).documents;
   const key = 'incoming-' + event.ParentCallSid;
   const document = documents(key);
   const claim: Delivery = { state: 'posting', route: event.route, channel: context.SLACK_CHANNEL_ID };
   const tracked = publicNumbersFor(settings, event.route).length > 0;
+  if (earlyEntry && opensMainItem(settings, event.route)) claim.earlyItem = true;
   if (tracked) {
     Object.assign(claim, { entry: parent.to, childSid: event.CallSid, caller: parent.from,
       callerName: parent.callerName || undefined, landing: event.To, initiated: Date.parse(event.Timestamp) });
   }
   async function openItem(delivery: Delivery) {
-    if (!isTrackedRoute(event.route)) return;
+    if (!isTrackedRoute(event.route) && !delivery.earlyItem) return;
     if (!context.enqueueTrackedItem || !delivery.ts || delivery.route !== event.route || delivery.channel !== claim.channel ||
         delivery.childSid !== event.CallSid || delivery.entry !== parent.to || delivery.caller !== parent.from ||
         !delivery.initiated) throw Error('Cannot confirm early tracked queue alert');
-    await context.enqueueTrackedItem({ kind: trackedQueues[event.route].job, parent: event.ParentCallSid, channel: delivery.channel,
-      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated });
+    await context.enqueueTrackedItem({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: delivery.channel,
+      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated, postedItem: delivery.postedItem });
   }
   try {
     await documents.create({ uniqueName: key, data: claim, ttl: keepSeconds });
@@ -100,7 +102,17 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   }
 
   // Network timeouts and unclear responses retain the claim to prevent a second parent.
-  const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined });
+  if (claim.earlyItem && isMainItemRoute(event.route)) {
+    try {
+      await context.enqueueTrackedItem!({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: claim.channel,
+        ts: '', prepare: true, caller: parent.from, name: claim.callerName, started: claim.initiated! });
+      claim.postedItem = await context.preparedBeforeAlert!(event.ParentCallSid, event.route, parent.from, claim.channel);
+    } catch {
+      console.warn('Early board link pending; the same Slack alert will be updated');
+    }
+  }
+  const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined,
+    mondayItemId: claim.postedItem });
   const result = await post(context.SLACK_BOT_TOKEN, {
     channel: claim.channel, text, unfurl_links: false,
     metadata: { event_type: 'roofbuddy_incoming_call', event_payload: { parent_call_sid: event.ParentCallSid } },

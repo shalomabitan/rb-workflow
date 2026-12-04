@@ -1,11 +1,11 @@
 import { AttributeValue, DynamoDBClient, PutItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openTrackedItem, TrackedItemJob } from '../src/tracked-queue-item';
-import { createMondayItem } from '../src/monday';
+import { actionCallState, createMondayItem } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 
 vi.mock('../src/monday', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/monday')>(), createMondayItem: vi.fn(),
+  ...await importOriginal<typeof import('../src/monday')>(), createMondayItem: vi.fn(), actionCallState: vi.fn(),
 }));
 vi.mock('../src/slack', async importOriginal => ({
   ...await importOriginal<typeof import('../src/slack')>(), updateSlackMessage: vi.fn(),
@@ -30,6 +30,7 @@ function fixture() {
   const job: TrackedItemJob = { kind: 'open-yard-sign-item', parent: 'CA' + 'b'.repeat(32),
     channel: 'inbound', ts: '123.4567', caller: '+12125550123', started: Date.now() };
   vi.mocked(createMondayItem).mockResolvedValue('42');
+  vi.mocked(actionCallState).mockResolvedValue('ready');
   vi.mocked(updateSlackMessage).mockResolvedValue({ ok: true, ts: job.ts });
   return { rows, job };
 }
@@ -49,6 +50,30 @@ it.each([['open-yard-sign-item', 'Yard Sign'], ['open-truck-item', 'Truck'], ['o
   expect(updateSlackMessage).toHaveBeenLastCalledWith(expect.anything(), job.channel, job.ts,
     expect.stringContaining(source + ' (MAIN)'));
   expect(vi.mocked(updateSlackMessage).mock.lastCall![3]).toContain('/pulses/42');
+});
+it.each([['open-queue111-item', 'FIRST_NUMBER_LANDING', 'Main'], ['open-receptionist-item', 'MENU_LANDING', 'Main Auto Receptionist']] as const)(
+  'prepares a single %s board item before posting and preserves its link on redelivery', async (kind, env, source) => {
+  const { job, rows } = fixture();
+  vi.stubEnv(env, '+12125550120');
+  const prepare = { ...job, kind, ts: '', prepare: true };
+  await openTrackedItem(prepare);
+  await openTrackedItem(prepare);
+  expect(rows.get('prepared')?.item.S).toBe('42');
+  expect(createMondayItem).toHaveBeenCalledOnce();
+  expect(createMondayItem).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ source,
+    callStatus: 'RINGING', callQueue: 'MAIN' }), job.parent);
+  await openTrackedItem({ ...job, kind, postedItem: '42' });
+  expect(rows.get('item')?.item.S).toBe('42');
+  expect(rows.get('form-ready')?.item.S).toBe('42');
+  expect(updateSlackMessage).not.toHaveBeenCalled();
+  // Redelivery cannot replace the verified queue label on an already-linked post.
+  await openTrackedItem({ ...job, kind });
+  expect(updateSlackMessage).not.toHaveBeenCalled();
+  rows.delete('linked');
+  // If the initial post beat Monday, patch that exact post once.
+  await openTrackedItem({ ...job, kind });
+  await openTrackedItem({ ...job, kind });
+  expect(updateSlackMessage).toHaveBeenCalledTimes(1);
 });
 it('stops before creating again after an old uncertain creation or when a different alert claims the item', async () => {
   const { rows, job } = fixture();

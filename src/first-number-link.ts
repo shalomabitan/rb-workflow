@@ -1,6 +1,6 @@
 import { hasPublicNumber, isTrackedRoute, trackedQueues } from './tracked-queues';
 import { EntryRoute, incomingMessage } from './incoming-alerts';
-import { EntrySettings, publicNumbersFor, validateEntry } from './twilio-entry';
+import { EntrySettings, opensMainItem, publicNumbersFor, validateEntry } from './twilio-entry';
 import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { MondayItemInput } from './monday';
 import type { TrackedItemReceipt } from './tracked-queue-item';
@@ -38,6 +38,8 @@ export interface PostedAlert {
   callerName?: string;
   landing?: string;
   initiated?: number;
+  earlyItem?: boolean;
+  postedItem?: string;
   receipt?: SlackReceipt;
 }
 
@@ -86,7 +88,7 @@ interface LinkServices {
   trackedQueueOutcome?(call: QueueArrival, landing: string): Promise<TrackedQueueOutcome | undefined>;
   earlyTrackedItem?(parent: string, alert: PostedAlert): Promise<TrackedItemReceipt | undefined>;
   isTrackedItemArchived?(item: string): Promise<boolean>;
-  finishTrackedQueue?(zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome, numberCalled: string): Promise<void>;
+  finishTrackedQueue?(zoomId: string, item: string, ts: string, ended: number, result: TrackedQueueOutcome, numberCalled: string, queue: QueueIdentity): Promise<void>;
   menuQueue?(call: QueueArrival): Promise<QueueIdentity | undefined>;
   itemForZoomCall(id: string): Promise<string | undefined>;
   workflowOwner(id: string): Promise<{ slack_parent_ts?: string | null; monday_item_id?: string | null } | null>;
@@ -109,6 +111,8 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   validateEntry(settings);
   const route = alert.route as EntryRoute;
   const tracked = isTrackedRoute(route) ? trackedQueues[route] : undefined;
+  const earlyMain = alert.earlyItem === true && opensMainItem(settings, route);
+  const ownsItem = !!tracked || earlyMain;
   const publicNumbers = publicNumbersFor(settings, route);
   if (!publicNumbers.length || !queueExt || !alert.entry || settings.ingress[alert.entry] !== route ||
       alert.state !== 'posted' || alert.channel !== channel || !/^\d+\.\d+$/.test(alert.ts || '') ||
@@ -116,10 +120,10 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       alert.caller !== leg.caller || alert.landing !== leg.landing ||
       !Number.isFinite(alert.initiated) || Math.abs(alert.initiated! - leg.initiated) > 2000) return 'unverified-alert';
   const entryType = route === 'receptionist' ? 'auto_receptionist' : 'call_queue';
-  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType, !!tracked);
+  const zoomId = matchQueueArrival(leg, allLegs, history, settings.destinations[route]!, queueExt, entryType, ownsItem);
   if (!zoomId) return 'unresolved-call';
   const arrival = history.find(row => row.call_id === zoomId && row.direction === 'inbound' &&
-    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row, !!tracked))!;
+    row.callee_ext_type === entryType && row.callee_ext_number === queueExt && couldBeSameCall(leg, row, ownsItem))!;
   const ended = Date.parse(arrival.end_time || '');
   if (!Number.isFinite(ended) || ended < Date.parse(arrival.start_time!)) return 'awaiting-history';
   // The Zoom-hosted public number is a separate PSTN leg. Someone dialing the
@@ -127,7 +131,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const possibleOrigin = (other: BridgeLeg, row: QueueArrival) => {
     const elapsed = other.initiated - Date.parse(row.start_time || '');
     return row.direction === 'inbound' && publicNumbers.includes(row.callee_did_number || '') &&
-      sameCaller(other.caller, row.caller_did_number, !!tracked) && elapsed >= -1000 && elapsed <= 15000;
+      sameCaller(other.caller, row.caller_did_number, ownsItem) && elapsed >= -1000 && elapsed <= 15000;
   };
   const origins = history.filter(row => possibleOrigin(leg, row));
   const origin = origins[0];
@@ -140,6 +144,9 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const expected = incomingMessage(call);
   // An in-flight call may still have the exact pre-deployment notification.
   const allowedOriginals = new Set([expected]);
+  if (earlyMain && alert.postedItem && /^\d+$/.test(alert.postedItem)) {
+    allowedOriginals.add(incomingMessage({ ...call, mondayItemId: alert.postedItem }));
+  }
   if (route === 'queue111') allowedOriginals.add(expected.replace('> *Queue:* Main (MAIN)', '> *Queue:* 111 (MAIN)'));
   let originalText: string;
   if (alert.receipt) {
@@ -157,11 +164,13 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   const postcard = isPostcardNumber(origin.callee_did_number);
   let trackedOutcome: TrackedQueueOutcome | undefined;
   let routedQueue: QueueIdentity | undefined;
-  if (tracked) {
-    if (queueExt !== tracked.extension || !hasPublicNumber(tracked, origin.callee_did_number) ||
+  if (ownsItem) {
+    if ((tracked && (queueExt !== tracked.extension || !hasPublicNumber(tracked, origin.callee_did_number))) ||
         !services.trackedQueueOutcome || !services.finishTrackedQueue) throw Error('Incomplete tracked queue configuration');
     trackedOutcome = await services.trackedQueueOutcome(arrival, leg.landing);
     if (!trackedOutcome) return 'awaiting-history';
+  }
+  if (tracked) {
     routedQueue = { name: tracked.name, kind: 'MAIN', extension: tracked.extension };
   } else {
     routedQueue = route === 'queue111' ? { name: 'Main', kind: 'MAIN', extension: queueExt } : await services.menuQueue!(arrival);
@@ -175,7 +184,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     const early = await services.earlyTrackedItem?.(leg.parentSid, alert);
     if (!early) return 'awaiting-item';
     if (early.channel !== channel || early.ts !== ts || early.caller !== leg.caller || !/^\d+$/.test(early.item) ||
-        (item && item !== early.item)) return 'workflow-conflict';
+        (item && item !== early.item) || (alert.postedItem && alert.postedItem !== early.item)) return 'workflow-conflict';
     if (!services.isTrackedItemArchived) throw Error('Missing tracked queue item state reader');
     if (await services.isTrackedItemArchived(early.item)) return 'archived-item';
     item = early.item;
@@ -201,8 +210,11 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     if (!/^\d+$/.test(item)) throw Error('Invalid created Monday item ID');
   }
   await services.bindItem(leg.parentSid, zoomId, item);
-  if (trackedOutcome) await services.finishTrackedQueue!(zoomId, item, ts, ended, trackedOutcome, origin.callee_did_number);
-  if (alreadyLinked) return 'already-linked';
+  if (trackedOutcome) await services.finishTrackedQueue!(zoomId, item, ts, ended, trackedOutcome, origin.callee_did_number, ownership);
+  if (alreadyLinked) {
+    if (earlyMain) await services.recordEdit(leg.parentSid, zoomId, item, channel, ts);
+    return 'already-linked';
+  }
   const linked = incomingMessage({ ...finalCall, mondayItemId: item });
   const result = await services.edit(channel, ts, linked);
   if (!result.ok || result.ts !== ts) throw Error('Original Slack alert edit was not confirmed');
