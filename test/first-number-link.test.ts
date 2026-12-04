@@ -49,7 +49,7 @@ describe('postcard attribution', () => {
     const services = { ...f.services, earlyTrackedItem: vi.fn(async () => ({ item: '77', caller, channel: 'test', ts })),
       isTrackedItemArchived: vi.fn(async () => false), menuQueue: vi.fn(async () => ({ name: 'Main IVR', kind: 'MAIN', extension: '8002' })),
       trackedQueueOutcome: vi.fn(async () => ({ status: 'ENDED' as const, overflow: true })), finishTrackedQueue: vi.fn(async () => {}) };
-    const posted = { ...alert, route, earlyItem: true, postedItem: '77', receipt: { parentSid: leg.parentSid, ts, channel: 'test',
+    const posted = { ...alert, route, earlyItem: true, postedItem: '77', postedPostcard: undefined as string | undefined, receipt: { parentSid: leg.parentSid, ts, channel: 'test',
       text: incomingMessage({ route, callerNumber: caller, mondayItemId: '77' }) } };
     const run = () => linkFirstNumber(leg, [leg], rows, posted, config, 'test', entry.callee_ext_number, services, true);
     expect(await run()).toBe('linked');
@@ -57,6 +57,13 @@ describe('postcard attribution', () => {
       { status: 'ENDED', overflow: true }, number, expect.objectContaining({ name: menu ? 'Main IVR' : '111' }));
     expect(services.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
     expect(services.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining('https://abi-construction-inc.monday.com/boards/18393063747/pulses/77'));
+    if (!menu) {
+      posted.postedPostcard = number;
+      posted.receipt.text = incomingMessage({ route, earlyItem: true, callerNumber: caller, mondayItemId: '77', verifiedNumberCalled: number });
+      expect(await run()).toBe('already-linked');
+      expect(services.recordEdit).toHaveBeenCalledWith(leg.parentSid, entry.call_id, '77', 'test', ts);
+      expect(services.edit).toHaveBeenCalledTimes(1);
+    }
     services.earlyTrackedItem.mockResolvedValue({ item: '99', caller, channel: 'test', ts });
     expect(await run()).toBe('workflow-conflict');
     expect(services.createOnce).not.toHaveBeenCalled();

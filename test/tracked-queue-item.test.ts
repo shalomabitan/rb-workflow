@@ -1,11 +1,11 @@
 import { AttributeValue, DynamoDBClient, PutItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openTrackedItem, TrackedItemJob } from '../src/tracked-queue-item';
-import { actionCallState, createMondayItem } from '../src/monday';
+import { actionCallState, createMondayItem, labelRingingPostcard } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 
 vi.mock('../src/monday', async importOriginal => ({
-  ...await importOriginal<typeof import('../src/monday')>(), createMondayItem: vi.fn(), actionCallState: vi.fn(),
+  ...await importOriginal<typeof import('../src/monday')>(), createMondayItem: vi.fn(), actionCallState: vi.fn(), labelRingingPostcard: vi.fn(),
 }));
 vi.mock('../src/slack', async importOriginal => ({
   ...await importOriginal<typeof import('../src/slack')>(), updateSlackMessage: vi.fn(),
@@ -83,4 +83,25 @@ it('stops before creating again after an old uncertain creation or when a differ
   await expect(openTrackedItem(job)).rejects.toThrow('uncertain Yard Sign');
   await expect(openTrackedItem({ ...job, ts: '987.6543' })).rejects.toThrow('uncertain Yard Sign');
   expect(createMondayItem).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('keeps the same Slack post and board form if postcard evidence arrives early or late (%s)', async early => {
+  const { job, rows } = fixture();
+  vi.stubEnv('FIRST_NUMBER_LANDING', '+12125550120');
+  const call = { ...job, kind: 'open-queue111-item' as const, name: 'Caller' }, number = '+18553028339';
+  const proof = { sk: { S: 'postcard' }, caller: { S: job.caller }, public_did: { S: number } };
+  const { applyEarlyPostcard } = await import('../src/tracked-queue-item');
+  vi.mocked(labelRingingPostcard).mockResolvedValue(true);
+  if (early) rows.set('postcard', proof);
+  await openTrackedItem({ ...call, prepare: true, ts: '' });
+  expect(createMondayItem).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ callQueue: early ? 'POSTCARD' : 'MAIN' }), job.parent);
+  await openTrackedItem({ ...call, postedItem: '42', postedPostcard: early ? number : undefined });
+  rows.set('postcard', proof);
+  await applyEarlyPostcard(job.parent);
+  await applyEarlyPostcard(job.parent);
+  expect(labelRingingPostcard).toHaveBeenCalledWith(expect.anything(), '42');
+  expect(updateSlackMessage).toHaveBeenCalledTimes(early ? 0 : 1);
+  if (!early) expect(updateSlackMessage).toHaveBeenCalledWith(expect.anything(), call.channel, call.ts, expect.stringContaining('111 (MAIN)'));
+  expect(createMondayItem).toHaveBeenCalledTimes(1);
+  expect(rows.get('form-ready')?.item.S).toBe('42');
 });

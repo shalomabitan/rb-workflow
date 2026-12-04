@@ -102,6 +102,7 @@ export function normalizePayload(payload: ZoomPayload): NormalizedEvent {
     event_ts_ms: payload.event_ts,
     call_id: obj.call_id,
     // Caller
+    caller_extension_type: obj.caller?.extension_type,
     caller_phone_e164: normalizePhoneE164(obj.caller?.phone_number),
     caller_name: obj.caller?.name,
     // Callee (on answered event, this IS who answered)

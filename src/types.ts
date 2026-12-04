@@ -104,6 +104,7 @@ export interface NormalizedEvent {
   event_ts_ms: number;
   call_id: string;
   // Caller info
+  caller_extension_type?: string;
   caller_phone_e164?: string;
   caller_name?: string;
   // Callee info (on answered event, this IS the person who answered)

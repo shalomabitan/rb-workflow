@@ -294,7 +294,8 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       if (!isTrackedRoute(route) && !alert.earlyItem) throw Error('Unexpected item route');
       const receipt = await trackedItemReceipt(parent, route);
       if (!receipt && mode === '--apply') await enqueueTrackedItem({ kind: itemRoutes[route].job, parent, ts: alert.ts!,
-        channel: alert.channel, caller: alert.caller!, name: alert.callerName, started: alert.initiated!, postedItem: alert.postedItem });
+        channel: alert.channel, caller: alert.caller!, name: alert.callerName, started: alert.initiated!, postedItem: alert.postedItem,
+        postedPostcard: alert.postedPostcard, awaitingPostcard: alert.awaitingPostcard });
       return receipt;
     },
     trackedQueueOutcome: async (arrival: QueueArrival, landing: string) => {

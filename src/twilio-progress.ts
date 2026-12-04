@@ -24,7 +24,7 @@ interface ProgressEvent {
 
 type Delivery = { state: 'posting' | 'posted'; route: EntryRoute; channel: string; ts?: string;
   entry?: string; childSid?: string; caller?: string; callerName?: string; landing?: string; initiated?: number;
-  receipt?: SlackReceipt; earlyItem?: boolean; postedItem?: string };
+  receipt?: SlackReceipt; earlyItem?: boolean; postedItem?: string; postedPostcard?: string; awaitingPostcard?: boolean };
 interface Documents {
   create(options: { uniqueName: string; data: Delivery; ttl: number }): Promise<unknown>;
   (name: string): {
@@ -44,7 +44,7 @@ interface Context {
   SLACK_BOT_TOKEN: string;
   SLACK_CHANNEL_ID: string;
   rememberBridge?(phone: string, sid: string, started: number, route?: EntryRoute): Promise<boolean | void>;
-  preparedBeforeAlert?(parent: string, route: MainItemRoute, caller: string, channel: string): Promise<string | undefined>;
+  preparedBeforeAlert?(parent: string, route: MainItemRoute, caller: string, channel: string): Promise<{ item?: string; postcard?: string }>;
   enqueueTrackedItem?(job: TrackedItemJob): Promise<void>;
   getTwilioClient(): Client;
 }
@@ -90,7 +90,8 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
         delivery.childSid !== event.CallSid || delivery.entry !== parent.to || delivery.caller !== parent.from ||
         !delivery.initiated) throw Error('Cannot confirm early tracked queue alert');
     await context.enqueueTrackedItem({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: delivery.channel,
-      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated, postedItem: delivery.postedItem });
+      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated, postedItem: delivery.postedItem,
+      postedPostcard: delivery.postedPostcard, awaitingPostcard: delivery.awaitingPostcard });
   }
   try {
     await documents.create({ uniqueName: key, data: claim, ttl: keepSeconds });
@@ -106,13 +107,18 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
     try {
       await context.enqueueTrackedItem!({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: claim.channel,
         ts: '', prepare: true, caller: parent.from, name: claim.callerName, started: claim.initiated! });
-      claim.postedItem = await context.preparedBeforeAlert!(event.ParentCallSid, event.route, parent.from, claim.channel);
+      const ready = await context.preparedBeforeAlert!(event.ParentCallSid, event.route, parent.from, claim.channel);
+      claim.postedItem = ready.item;
+      if (event.route === 'queue111' && ready.postcard && publicNumbersFor(settings, event.route).includes(ready.postcard)) {
+        claim.postedPostcard = ready.postcard;
+      }
     } catch {
       console.warn('Early board link pending; the same Slack alert will be updated');
     }
   }
+  if (claim.earlyItem && event.route === 'queue111' && !claim.postedPostcard) claim.awaitingPostcard = true;
   const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined,
-    mondayItemId: claim.postedItem, earlyItem: claim.earlyItem });
+    mondayItemId: claim.postedItem, earlyItem: claim.earlyItem, verifiedNumberCalled: claim.postedPostcard, awaitingPostcard: claim.awaitingPostcard });
   const result = await post(context.SLACK_BOT_TOKEN, {
     channel: claim.channel, text, unfurl_links: false,
     metadata: { event_type: 'roofbuddy_incoming_call', event_payload: { parent_call_sid: event.ParentCallSid } },

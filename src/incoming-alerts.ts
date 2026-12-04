@@ -15,6 +15,7 @@ export interface IncomingCall {
   route: EntryRoute;
   callerNumber?: string;
   verifiedNumberCalled?: string;
+  awaitingPostcard?: boolean;
   callerName?: string;
   mondayItemId?: string;
   earlyItem?: boolean;
@@ -35,7 +36,7 @@ export function incomingMessage(call: IncomingCall): string {
   if (isPostcardNumber(call.verifiedNumberCalled)) {
     return formatNewCallMessage(phone, name, '111', 'MAIN', itemUrl);
   }
-  if (call.route === 'queue111') return formatNewCallMessage(phone, name, 'Main', 'MAIN', itemUrl);
+  if (call.route === 'queue111') return formatNewCallMessage(phone, name, call.awaitingPostcard ? 'Verifying number' : 'Main', 'MAIN', itemUrl);
   if (call.firstQueue) {
     return formatNewCallMessage(phone, name, slackText(queueWithoutPostcardAttribution(call.firstQueue.name)), slackText(call.firstQueue.kind), itemUrl);
   }
