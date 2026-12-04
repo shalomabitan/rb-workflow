@@ -66,7 +66,29 @@ build:
     external:
       - '@aws-sdk/*'
 
+params:
+  default:
+    actionCallKey: ''
+  prod:
+    actionCallKey: ${ssm:/zoom-workflow/action-call-signing-key}
+
 functions:
+  actionCall:
+    handler: src/action-call.handler
+    timeout: 15
+    role: ActionCallRole
+    environment:
+      ACTION_CALL_SIGNING_KEY: ${param:actionCallKey}
+      BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
+      SUPABASE_URL: ''
+      SUPABASE_SERVICE_KEY: ''
+      ZOOM_WEBHOOK_SECRET: ''
+      SLACK_BOT_TOKEN: ''
+      SLACK_CHANNEL_ID: ''
+      LIFX_TOKEN: ''
+    events:
+      - httpApi: { path: '/action-call/{kind}/{id}/{token}', method: GET }
+
   ingress:
     handler: src/ingress.handler
     timeout: 10
@@ -81,6 +103,8 @@ functions:
   processor:
     handler: src/processor.handler
     environment:
+      ACTION_CALL_BASE_URL: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+      ACTION_CALL_SIGNING_KEY: ${param:actionCallKey}
       YARD_SIGN_PILOT: ${sls:stage}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       MENU_LANDING: ${ssm:/zoom-workflow/first-number/menu-landing, ''}
@@ -112,6 +136,8 @@ functions:
     memorySize: 512
     role: FirstNumberVoiceRole
     environment:
+      ACTION_CALL_BASE_URL: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+      ACTION_CALL_SIGNING_KEY: ${param:actionCallKey}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       FIRST_NUMBER_STAGE: ${sls:stage}
       EVENTS_QUEUE_URL: !Ref EventsQueue
@@ -129,6 +155,8 @@ functions:
     memorySize: 512
     role: FirstNumberLinkRole
     environment:
+      ACTION_CALL_BASE_URL: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+      ACTION_CALL_SIGNING_KEY: ${param:actionCallKey}
       EVENTS_QUEUE_URL: !Ref EventsQueue
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
       FIRST_NUMBER_STAGE: ${sls:stage}
@@ -150,6 +178,8 @@ functions:
     memorySize: 512
     role: YardSignPilotRole
     environment:
+      ACTION_CALL_BASE_URL: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+      ACTION_CALL_SIGNING_KEY: ${param:actionCallKey}
       YARD_SIGN_PILOT: ${sls:stage}
       YARD_SIGN_CALLER_HASH: ${ssm:/zoom-workflow/yard-sign/allowed-caller-hash, ''}
       BRIDGE_NOTICE_TABLE: !Ref BridgeNoticeTable
@@ -174,6 +204,28 @@ resources:
   Conditions:
     RealYardSignPilot: !Equals ['${sls:stage}', 'prod']
   Resources:
+    ActionCallRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal: { Service: lambda.amazonaws.com }
+              Action: sts:AssumeRole
+        ManagedPolicyArns:
+          - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        Policies:
+          - PolicyName: ReadCallItemReceipts
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: dynamodb:GetItem
+                  Resource: !GetAtt BridgeNoticeTable.Arn
+                  Condition:
+                    'ForAllValues:StringLike':
+                      'dynamodb:LeadingKeys': [queue111/public/*, receptionist/public/*, yard-sign/public/*, truck/public/*, radius/public/*, yard-sign/run, yard-sign/held]
     YardSignPilotPermission:
       Type: AWS::Lambda::Permission
       Condition: RealYardSignPilot

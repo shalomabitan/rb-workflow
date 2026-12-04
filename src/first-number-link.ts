@@ -43,6 +43,7 @@ export interface PostedAlert {
   postedPostcard?: string;
   awaitingPostcard?: boolean;
   receipt?: SlackReceipt;
+  actionLinks?: boolean;
 }
 
 export interface SlackReceipt { parentSid: string; channel: string; ts: string; text: string }
@@ -142,7 +143,8 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
       allLegs.some(other => other.childSid !== leg.childSid && origins.some(row => possibleOrigin(other, row))) ||
       !await services.forwardedTo(origin, alert.entry)) return 'unverified-origin';
   const ts = alert.ts!;
-  const call = { route, callerNumber: leg.caller, callerName: alert.callerName, earlyItem: earlyMain };
+  const call = { route, callerNumber: leg.caller, callerName: alert.callerName, earlyItem: earlyMain,
+    parentSid: leg.parentSid, legacyLink: !alert.actionLinks };
   const expected = incomingMessage(call);
   // An in-flight call may still have the exact pre-deployment notification.
   const allowedOriginals = new Set([expected]);
@@ -187,7 +189,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   }
   const firstQueue = routedQueue && { ...routedQueue,
     name: postcard ? '111' : queueWithoutPostcardAttribution(routedQueue.name) };
-  const finalCall = { ...call, firstQueue, verifiedNumberCalled: origin.callee_did_number };
+  const finalCall = { ...call, legacyLink: false, firstQueue, verifiedNumberCalled: origin.callee_did_number };
   const ownership = firstQueue ?? { name: 'Main Auto Receptionist', kind: 'OTHER', extension: queueExt };
   let item = await services.itemForZoomCall(zoomId);
   if (trackedOutcome) {
@@ -204,6 +206,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   if ((owner?.slack_parent_ts && owner.slack_parent_ts !== ts) ||
       (owner?.monday_item_id && String(owner.monday_item_id) !== item)) return 'workflow-conflict';
   const alreadyLinked = !!item && (originalText === incomingMessage({ ...finalCall, mondayItemId: item }) ||
+    (!alert.receipt && !alert.actionLinks && originalText === incomingMessage({ ...finalCall, mondayItemId: item, legacyLink: true })) ||
     (!!alert.receipt && await services.editRecorded(leg.parentSid, zoomId, item, channel, ts)));
   if (!alreadyLinked && !allowedOriginals.has(originalText)) return 'message-changed';
   if (!apply) return alreadyLinked ? 'already-linked' : item ? 'ready' : 'would-create-item';

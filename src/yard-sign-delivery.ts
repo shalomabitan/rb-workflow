@@ -1,3 +1,4 @@
+import { actionLink } from './action-call-link';
 import { createMondayItem, getMondayItemUrl, MondayItemInput } from './monday';
 import { formatNewCallMessage, postSlackMessage, updateSlackMessage } from './slack';
 import { incomingChannel, PilotRun, privateLine, setReceipt } from './yard-sign-store';
@@ -8,7 +9,8 @@ export async function deliverPair(kind: 'run' | 'held', record: Delivery, input:
   const token = process.env.SLACK_BOT_TOKEN!;
   const ch = process.env.SLACK_CHANNEL_ID;
   if (ch !== incomingChannel) throw Error('Unexpected private test channel');
-  const msg = (item?: string) => formatNewCallMessage(input.callerPhone, undefined, queue, route, item && getMondayItemUrl(item));
+  const msg = (item?: string) => formatNewCallMessage(input.callerPhone, undefined, queue, route, item && getMondayItemUrl(item),
+    actionLink(item ? { kind: 'item', id: item } : { kind: kind === 'run' ? 'pilot' : 'held', id: record.id }));
   let ts = record.ts;
   if (!ts) {
     // A lost Slack response must not produce a second channel notification.
