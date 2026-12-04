@@ -158,7 +158,7 @@ export async function isIncomingItemArchived(apiToken: string, itemId: string): 
 }
 
 // SuperForm creates a unique instance for each board item. Read the link the app actually issued.
-export async function actionCallState(token: string, id: string): Promise<'ready' | 'pending' | 'archived'> {
+export async function readActionCall(token: string, id: string): Promise<{ state: 'ready'; url: string } | { state: 'pending' | 'archived' }> {
   const query = 'query($id:ID!, $col:String!){items(ids:[$id],exclude_nonactive:false){id state board{id} column_values(ids:[$col]){... on LinkValue{url}}}}';
   const response = await fetch('https://api.monday.com/v2', { method: 'POST', signal: AbortSignal.timeout(4000),
     headers: { Authorization: token, 'Content-Type': 'application/json' },
@@ -168,12 +168,17 @@ export async function actionCallState(token: string, id: string): Promise<'ready
     id: string; state: string; board: { id: string }; column_values: { url?: string | null }[] }[] } };
   const item = result.data?.items[0];
   if (result.errors?.length || item?.id !== id || item.board.id !== MONDAY_BOARD_ID) throw Error('Could not verify Action Call item');
-  if (item.state === 'archived' || item.state === 'deleted') return 'archived';
+  if (item.state === 'archived' || item.state === 'deleted') return { state: 'archived' };
   const raw = item.column_values[0]?.url;
-  if (!raw) return 'pending';
+  if (!raw) return { state: 'pending' };
   const url = new URL(raw);
-  if (url.origin !== 'https://superform.spot-nik.com' || !/^\/instance\/[^/]+\/?$/.test(url.pathname)) throw Error('Unexpected Action Call destination');
-  return 'ready';
+  if (url.origin !== 'https://superform.spot-nik.com' || url.username || url.password ||
+      !/^\/instance\/[\w-]+\/?$/.test(url.pathname)) throw Error('Unexpected Action Call destination');
+  return { state: 'ready', url: url.href };
+}
+
+export async function actionCallState(token: string, id: string) {
+  return (await readActionCall(token, id)).state;
 }
 
 export async function ensureNumberCalled(apiToken: string, itemId: string, zoomId: string, number: string) {
@@ -380,4 +385,19 @@ export async function updateMondayCallSummary(
   }
 
   await changeMultipleColumnValues(apiToken, itemId, columnValues);
+}
+
+export async function itemForZoomCall(token: string, call: string): Promise<string | undefined> {
+  const col = MONDAY_COLUMNS.ZOOM_CALL_ID;
+  const query = 'query($b:ID!, $col:String!, $v:String!){items_page_by_column_values(board_id:$b,limit:2,' +
+    'columns:[{column_id:$col,column_values:[$v]}]){cursor items{id}}}';
+  const response = await fetch('https://api.monday.com/v2', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+    headers: { authorization: token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables: { b: MONDAY_BOARD_ID, col, v: call } }) });
+  if (!response.ok) throw Error('Could not check Zoom call item: HTTP ' + response.status);
+  const result = await response.json() as { data?: { items_page_by_column_values?: { items: { id: string }[]; cursor?: string | null } }; errors?: unknown[] };
+  const page = result.data?.items_page_by_column_values;
+  if (result.errors?.length || !Array.isArray(page?.items)) throw Error('Monday lookup failed');
+  if (page.cursor || page.items.length > 1) throw Error('Multiple Monday items may own this Zoom call');
+  return page.items[0]?.id;
 }

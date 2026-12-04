@@ -39,6 +39,20 @@ function fixture(initial?: string) {
 
 
 describe('postcard attribution', () => {
+  it.each([true, false])('reconciles the original alert with direct links enabled, new receipt=%s', async actionLinks => {
+    vi.stubEnv('ACTION_CALL_BASE_URL', 'https://test.invalid');
+    vi.stubEnv('ACTION_CALL_SIGNING_KEY', 'test-key');
+    try {
+      const f = fixture('77');
+      const text = incomingMessage({ route: 'queue111', callerNumber: caller, parentSid: leg.parentSid, legacyLink: !actionLinks });
+      const posted = { ...alert, actionLinks, receipt: { parentSid: leg.parentSid, channel: 'test', ts, text } };
+      expect(await f.run(true, [leg], [arrival, outer], posted)).toBe('linked');
+      expect(f.services.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining('/action-call/item/77/'));
+      expect(f.message.text).toContain('111 (MAIN)');
+      expect(f.message.text).toContain('|Action Call>');
+      expect(f.services.createOnce).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each(['+18553028339', '+19097577507', '+18589999198', '+17147708136', '+18779201984', '+14085161306', '+18054160805', '+18778528339'])(
     'finishes the early item with the verified public number %s and retains its original alert and item through overflow', async number => {
     const menu = number === '+18778528339', route = menu ? 'receptionist' : 'queue111';

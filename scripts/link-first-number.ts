@@ -7,7 +7,7 @@ import { verifiedOutcomeRank } from '../src/types';
 import type { TrackedQueueOutcome } from '../src/first-number-link';
 import { enqueueTrackedItem, trackedItemReceipt } from '../src/tracked-queue-item';
 import { QueueIdentity, BridgeLeg, linkFirstNumber, OriginalMessage, PostedAlert, QueueArrival } from '../src/first-number-link';
-import { createMondayItem, ensureNumberCalled, finishTrackedQueueItem, isIncomingItemArchived, MondayItemInput, MONDAY_BOARD_ID, MONDAY_COLUMNS } from '../src/monday';
+import { createMondayItem, ensureNumberCalled, finishTrackedQueueItem, isIncomingItemArchived, MondayItemInput, itemForZoomCall } from '../src/monday';
 import { updateSlackMessage } from '../src/slack';
 import { EntrySettings, publicNumbersFor, validateEntry } from '../src/twilio-entry';
 import { getSupabaseClient } from '../src/supabase';
@@ -87,19 +87,6 @@ export async function forwardedTo(token: string, origin: QueueArrival, bridge: s
   const elements = detail.call_elements ?? detail.call_path;
   return detail.call_id === origin.call_id && !!elements?.some(row =>
     row.call_id === origin.call_id && row.callee_did_number === bridge);
-}
-
-async function itemForZoomCall(token: string, call: string): Promise<string | undefined> {
-  const col = MONDAY_COLUMNS.ZOOM_CALL_ID;
-  const query = 'query($b:ID!, $col:String!, $v:String!){items_page_by_column_values(board_id:$b,limit:2,' +
-    'columns:[{column_id:$col,column_values:[$v]}]){cursor items{id}}}';
-  const result = await getJson<{ data?: { items_page_by_column_values?: { items: { id: string }[]; cursor?: string | null } }; errors?: unknown[] }>(
-    new URL('https://api.monday.com/v2'), { method: 'POST', headers: { authorization: token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, variables: { b: MONDAY_BOARD_ID, col, v: call } }) });
-  const page = result.data?.items_page_by_column_values;
-  if (result.errors?.length || !Array.isArray(page?.items)) throw Error('Monday lookup failed');
-  if (page.cursor || page.items.length > 1) throw Error('Multiple Monday items may own this Zoom call');
-  return page.items[0]?.id;
 }
 
 async function message(token: string, channel: string, ts: string): Promise<OriginalMessage | undefined> {

@@ -24,7 +24,7 @@ interface ProgressEvent {
 
 type Delivery = { state: 'posting' | 'posted'; route: EntryRoute; channel: string; ts?: string;
   entry?: string; childSid?: string; caller?: string; callerName?: string; landing?: string; initiated?: number;
-  receipt?: SlackReceipt; earlyItem?: boolean; postedItem?: string; postedPostcard?: string; awaitingPostcard?: boolean };
+  receipt?: SlackReceipt; actionLinks?: boolean; earlyItem?: boolean; postedItem?: string; postedPostcard?: string; awaitingPostcard?: boolean };
 interface Documents {
   create(options: { uniqueName: string; data: Delivery; ttl: number }): Promise<unknown>;
   (name: string): {
@@ -117,8 +117,9 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
     }
   }
   if (claim.earlyItem && event.route === 'queue111' && !claim.postedPostcard) claim.awaitingPostcard = true;
+  if (process.env.ACTION_CALL_SIGNING_KEY && process.env.ACTION_CALL_BASE_URL) claim.actionLinks = true;
   const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined,
-    mondayItemId: claim.postedItem, earlyItem: claim.earlyItem, verifiedNumberCalled: claim.postedPostcard, awaitingPostcard: claim.awaitingPostcard });
+    parentSid: event.ParentCallSid, mondayItemId: claim.postedItem, earlyItem: claim.earlyItem, verifiedNumberCalled: claim.postedPostcard, awaitingPostcard: claim.awaitingPostcard });
   const result = await post(context.SLACK_BOT_TOKEN, {
     channel: claim.channel, text, unfurl_links: false,
     metadata: { event_type: 'roofbuddy_incoming_call', event_payload: { parent_call_sid: event.ParentCallSid } },

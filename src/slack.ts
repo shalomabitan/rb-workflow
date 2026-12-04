@@ -61,7 +61,8 @@ export function formatNewCallMessage(
   callerName: string | undefined,
   queueName: string,
   routeKind: string,
-  mondayItemUrl?: string
+  mondayItemUrl?: string,
+  actionCallUrl?: string
 ): string {
   const caller = callerName ? `${callerName} (${callerPhone})` : callerPhone;
   const emoji = (routeKind === 'MAIN' || routeKind === 'MAIN MENU') ? ':phone:' : routeKind === 'OVERFLOW' ? ':warning:' : ':telephone_receiver:';
@@ -69,7 +70,9 @@ export function formatNewCallMessage(
     `> *From:* ${caller}\n` +
     `> *Queue:* ${queueName} (${routeKind})`;
 
-  if (mondayItemUrl) {
+  if (actionCallUrl) {
+    message += `\n> *Action:* <${actionCallUrl}|Action Call>`;
+  } else if (mondayItemUrl) {
     message += `\n> *Action:* <${mondayItemUrl}|Open in Monday>`;
   }
 

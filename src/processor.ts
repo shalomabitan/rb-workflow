@@ -17,6 +17,7 @@ import {
 import { queueWithoutPostcardAttribution } from './postcards';
 import { createMondayItem, updateLiveMainItem, updateMondayItemStatus, getMondayItemUrl, MondayItemInput, QUEUE_LABELS, STATUS_LABELS } from './monday';
 import { getSupabaseClient, SupabaseClientType } from './supabase';
+import { actionLink } from './action-call-link';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
@@ -440,7 +441,8 @@ async function processEvent(
         event.caller_name,
         queueName || classification.routeKind,
         classification.routeKind,
-        mondayUrl
+        mondayUrl,
+        actionLink(update.monday_item_id ? { kind: 'item', id: String(update.monday_item_id) } : { kind: 'zoom', id: callId })
       );
       const result = await slackPost(config.slackChannelId, slackMessage);
       if (result.ts) {
