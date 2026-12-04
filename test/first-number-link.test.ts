@@ -39,6 +39,27 @@ function fixture(initial?: string) {
 
 
 describe('postcard attribution', () => {
+  it.each(['+18553028339', '+19097577507', '+18589999198', '+17147708136', '+18779201984', '+14085161306', '+18054160805', '+18778528339'])(
+    'finishes the early item with the verified public number %s and retains its original alert and item through overflow', async number => {
+    const menu = number === '+18778528339', route = menu ? 'receptionist' : 'queue111';
+    const config = { advertised: { [number]: route }, ingress: { [bridge]: route }, destinations: { [route]: landing }, publicNumbers: { [route]: [number] } } as const;
+    const entry = { ...arrival, callee_ext_type: menu ? 'auto_receptionist' : 'call_queue', callee_ext_number: menu ? '100004' : queue };
+    const rows = [entry, { ...outer, callee_did_number: number }];
+    const f = fixture();
+    const services = { ...f.services, earlyTrackedItem: vi.fn(async () => ({ item: '77', caller, channel: 'test', ts })),
+      isTrackedItemArchived: vi.fn(async () => false), menuQueue: vi.fn(async () => ({ name: 'Main IVR', kind: 'MAIN', extension: '8002' })),
+      trackedQueueOutcome: vi.fn(async () => ({ status: 'ENDED' as const, overflow: true })), finishTrackedQueue: vi.fn(async () => {}) };
+    const posted = { ...alert, route, earlyItem: true, postedItem: '77', receipt: { parentSid: leg.parentSid, ts, channel: 'test',
+      text: incomingMessage({ route, callerNumber: caller, mondayItemId: '77' }) } };
+    const run = () => linkFirstNumber(leg, [leg], rows, posted, config, 'test', entry.callee_ext_number, services, true);
+    expect(await run()).toBe('linked');
+    expect(services.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!),
+      { status: 'ENDED', overflow: true }, number, expect.objectContaining({ name: menu ? 'Main IVR' : '111' }));
+    expect(services.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
+    services.earlyTrackedItem.mockResolvedValue({ item: '99', caller, channel: 'test', ts });
+    expect(await run()).toBe('workflow-conflict');
+    expect(services.createOnce).not.toHaveBeenCalled();
+  });
   it.each(['+18553028339', '+19097577507', '+18589999198', '+17147708136', '+18779201984',
     '+14085161306', '+18054160805', '(855) 302-8339'])('recognizes the exact public number %s', number => {
     expect(isPostcardNumber(number)).toBe(true);
@@ -128,7 +149,8 @@ describe.each([
     expect(await linkFirstNumber(leg, [leg], rows, posted, routeSettings, 'test', extension, s, true)).toBe('linked');
     expect(s.createOnce).not.toHaveBeenCalled();
     expect(s.bindItem).toHaveBeenCalledWith(leg.parentSid, arrival.call_id, '77');
-    expect(s.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!), { status: 'MISSED', overflow: true }, publicNumber);
+    expect(s.finishTrackedQueue).toHaveBeenCalledWith(arrival.call_id, '77', ts, Date.parse(arrival.end_time!), { status: 'MISSED', overflow: true }, publicNumber,
+      { name, kind: 'MAIN', extension });
     expect(s.edit).toHaveBeenCalledWith('test', ts, expect.stringContaining(name + ' (MAIN)'));
     expect(s.edit.mock.calls[0][2]).toContain('/pulses/77');
   });

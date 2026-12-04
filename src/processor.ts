@@ -15,13 +15,13 @@ import {
   Config,
 } from './types';
 import { queueWithoutPostcardAttribution } from './postcards';
-import { createMondayItem, updateMondayItemStatus, getMondayItemUrl, MondayItemInput, QUEUE_LABELS, STATUS_LABELS } from './monday';
+import { createMondayItem, updateLiveMainItem, updateMondayItemStatus, getMondayItemUrl, MondayItemInput, QUEUE_LABELS, STATUS_LABELS } from './monday';
 import { getSupabaseClient, SupabaseClientType } from './supabase';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
-import { mightBeBridged, deferNotice } from './bridge-notices';
+import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
-import { configuredTrackedLandings } from './tracked-queues';
-import { isTrackedItemJob, openTrackedItem, TrackedItemJob } from './tracked-queue-item';
+import { configuredTrackedLandings, mainItemRoutes } from './tracked-queues';
+import { isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
 import { turnBulbOff } from './lifx';
 
 // ===================
@@ -331,12 +331,25 @@ async function processEvent(
 
   const queue = existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
   const protectedQueue = needsVerifiedOutcome(queue);
-  if ((protectedQueue && existingCall?.last_processed_rank === verifiedOutcomeRank) || !shouldApplyEvent(event, existingCall)) {
+  if (existingCall?.last_processed_rank === verifiedOutcomeRank || !shouldApplyEvent(event, existingCall)) {
     console.log(`Skipping ${eventType} for ${callId}: out-of-order or duplicate`);
     return;
   }
 
   const classification = await classifyEvent(supabase, event);
+  const mainLanding = !!event.callee_phone_e164 && [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164);
+  const live = (mainLanding || classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE' ||
+      (classification.routeKind === 'MAIN' && eventType === 'phone.callee_answered')) &&
+    (eventType === 'phone.callee_ringing' || eventType === 'phone.callee_answered') &&
+    await liveMainBridge(event);
+  if (live && !existingCall?.monday_item_id) {
+    const answered = eventType === 'phone.callee_answered' && (event.callee_extension_type === 'user' || classification.routeKind === 'ANSWERING_SERVICE');
+    const overflow = classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE';
+    if (answered || overflow) {
+      const receipt = await trackedItemReceipt(live.parent, live.route);
+      if (receipt) await updateLiveMainItem(config.mondayApiToken, receipt.item, mainItemRoutes[live.route].name, answered, overflow);
+    }
+  }
   const previousStatus = existingCall?.status;
   // Member misses and hangups are provisional. Keep an answer sticky through overflow.
   const newStatus = protectedQueue
@@ -371,14 +384,13 @@ async function processEvent(
   const queueName = classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name);
 
   // The early alert and its board item share one owner for this dedicated number.
-  const bridgeOwnsAlert = (!!event.callee_phone_e164 &&
-    [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164)) ||
+  const bridgeOwnsAlert = !!live || mainLanding ||
     (isNewCall && await holdPrivateNotice(event));
 
   const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
   const landings = configuredTrackedLandings();
   const trackedLanding = !!event.callee_phone_e164 && landings.includes(event.callee_phone_e164);
-  const possibleTrackedCall = reviewNotice && landings.length > 0 &&
+  const possibleTrackedCall = reviewNotice &&
     await mightBeBridged(event, true);
   // The signed dial callback opens the tracked queue item. Zoom member events can
   // first identify the shared overflow queue, so wait for history to assign those.

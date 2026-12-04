@@ -1,4 +1,5 @@
 import { EntryRoute, isEntryRoute } from './incoming-alerts';
+import { isPostcardNumber } from './postcards';
 
 import { hasPublicNumber, isTrackedRoute, trackedQueues } from './tracked-queues';
 
@@ -69,6 +70,12 @@ export function validateEntry(settings: EntrySettings): void {
 
 export function publicNumbersFor(settings: EntrySettings, route: EntryRoute): string[] {
   return settings.publicNumbers?.[route] ?? (route === 'queue111' && settings.firstPublicNumber ? [settings.firstPublicNumber] : []);
+}
+
+export function opensMainItem(settings: EntrySettings, route: EntryRoute): boolean {
+  const numbers = publicNumbersFor(settings, route);
+  return numbers.length > 0 && (route === 'queue111' ? numbers.every(isPostcardNumber) :
+    route === 'receptionist' && numbers.length === 1 && numbers[0] === '+18778528339');
 }
 
 // For the first public cutover, neither end of the private bridge can be

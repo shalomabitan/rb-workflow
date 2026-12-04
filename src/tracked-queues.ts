@@ -8,6 +8,16 @@ export const trackedQueues = {
 } as const;
 
 export type TrackedRoute = keyof typeof trackedQueues;
+export const mainItemRoutes = {
+  queue111: { name: 'Main', key: 'queue111', landingEnv: 'FIRST_NUMBER_LANDING', job: 'open-queue111-item' },
+  receptionist: { name: 'Main Auto Receptionist', key: 'receptionist', landingEnv: 'MENU_LANDING', job: 'open-receptionist-item' },
+} as const;
+export const itemRoutes = { ...trackedQueues, ...mainItemRoutes };
+export type ItemRoute = keyof typeof itemRoutes;
+export type MainItemRoute = keyof typeof mainItemRoutes;
+export function isMainItemRoute(route: unknown): route is MainItemRoute {
+  return typeof route === 'string' && Object.hasOwn(mainItemRoutes, route);
+}
 export function isTrackedRoute(value: unknown): value is TrackedRoute {
   return typeof value === 'string' && Object.hasOwn(trackedQueues, value);
 }

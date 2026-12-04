@@ -5,9 +5,9 @@ import { endBridge, rememberBridge } from './bridge-notices';
 import { enqueueFinishedQueueCalls } from './queue-outcomes';
 import { releaseUnrelatedNotices } from './deferred-alert';
 import { EntryRoute, isEntryRoute } from './incoming-alerts';
-import { EntrySettings, incomingTwiml, publicNumbersFor, validateEntry } from './twilio-entry';
+import { EntrySettings, incomingTwiml, opensMainItem, publicNumbersFor, validateEntry } from './twilio-entry';
 import { deliverProgress } from './twilio-progress';
-import { enqueueTrackedItem } from './tracked-queue-item';
+import { enqueueTrackedItem, preparedBeforeAlert } from './tracked-queue-item';
 import { runFirstNumber, ZoomCredentials } from '../scripts/link-first-number';
 
 interface Route { account: string; sync: string; queueExt: string; menuExt?: string; channel: string; settings: EntrySettings }
@@ -44,7 +44,8 @@ async function configuration(worker: boolean): Promise<Configuration> {
 function progressContext({ auth, route }: Configuration) {
   const client = twilio(auth.account, auth.token, { timeout: 5000 });
   return { ACCOUNT_SID: auth.account, ENTRY_SETTINGS: JSON.stringify(route.settings), SYNC_SERVICE_SID: route.sync,
-    SLACK_CHANNEL_ID: route.channel, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN!, getTwilioClient: () => client, rememberBridge, enqueueTrackedItem };
+    SLACK_CHANNEL_ID: route.channel, SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN!, getTwilioClient: () => client,
+    rememberBridge, enqueueTrackedItem, preparedBeforeAlert };
 }
 
 // Verify the exact public URL and every form field before interpreting the callback.
@@ -73,7 +74,8 @@ export async function voice(event: APIGatewayProxyEventV2) {
   const field = (key: string) => form.get(key) || '';
   if (event.rawPath === '/incoming') {
     if (field('Direction') !== 'inbound' || !Object.hasOwn(config.route.settings.ingress, field('To'))) return { statusCode: 400 };
-    await rememberBridge(field('From'), field('CallSid'), Date.now(), config.route.settings.ingress[field('To')]);
+    const route = config.route.settings.ingress[field('To')];
+    await rememberBridge(field('From'), field('CallSid'), Date.now(), route, opensMainItem(config.route.settings, route));
     return { statusCode: 200, headers: { 'content-type': 'application/xml' },
       body: incomingTwiml(field('To'), config.route.settings) };
   }

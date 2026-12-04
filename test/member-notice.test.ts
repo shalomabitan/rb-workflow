@@ -6,7 +6,7 @@ import { loadConfig, NormalizedEvent } from '../src/types';
 import { deferNotice, mightBeBridged } from '../src/bridge-notices';
 import { holdPrivateNotice } from '../src/yard-sign-store';
 vi.mock('../src/yard-sign-store', () => ({ holdPrivateNotice: vi.fn() }));
-vi.mock('../src/bridge-notices', () => ({ mightBeBridged: vi.fn(), deferNotice: vi.fn() }));
+vi.mock('../src/bridge-notices', () => ({ liveMainBridge: vi.fn(), mightBeBridged: vi.fn(), deferNotice: vi.fn() }));
 vi.mock('../src/supabase', () => ({ getSupabaseClient: () => ({}) }));
 afterEach(() => vi.clearAllMocks());
 
@@ -38,7 +38,7 @@ it.each([true, false])('posts one canonical item and checks an answered member w
   const database = { from: (name: string) => ({ insert,
     select: () => ({ eq: () => ({ single: () => name === 'rb_calls' ? { data: null, error: { code: 'PGRST116' } } :
       { data: { name: '111', route_kind: 'MAIN', enabled: true }, error: null } }) }) }) };
-  vi.mocked(mightBeBridged).mockResolvedValue(bridge);
+  vi.mocked(mightBeBridged).mockImplementation(async (_event, held) => bridge && !held);
   const deps: ProcessorDependencies = { config: loadConfig(), supabase: database as unknown as ProcessorDependencies['supabase'],
     mondayCreate: vi.fn(async () => '123'), mondayUpdateStatus: vi.fn(), slackPost: vi.fn(async () => ({ ok: true, ts: '1.99' })),
     now: Date.now, lifxOff: vi.fn() };
@@ -53,7 +53,7 @@ it.each([true, false])('posts one canonical item and checks an answered member w
   expect(insert).toHaveBeenCalledWith(expect.objectContaining({ call_id: event.call_id, monday_item_id: '123' }));
 });
 
-it.each(['YARD_SIGN_LANDING', 'TRUCK_LANDING'])('holds the legacy item and Slack post when %s first reports overflow', async env => {
+it.each(['YARD_SIGN_LANDING', 'TRUCK_LANDING', 'FIRST_NUMBER_LANDING', 'MENU_LANDING'])('holds the legacy item and Slack post when %s first reports overflow', async env => {
   vi.stubEnv(env, '+12125550130');
   try {
     const { createProcessorHandler } = await import('../src/processor');
