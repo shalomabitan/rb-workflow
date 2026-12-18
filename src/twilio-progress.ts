@@ -4,6 +4,7 @@ import { postSlackMessage } from './slack';
 import type { SlackReceipt } from './first-number-link';
 import { isMainItemRoute, isTrackedRoute, itemRoutes, MainItemRoute } from './tracked-queues';
 import type { TrackedItemJob } from './tracked-queue-item';
+import { CustomerOrigin, withheldCaller } from './customer-origin';
 
 interface ParentCall {
   to: string;
@@ -23,6 +24,7 @@ interface ProgressEvent {
 }
 
 type Delivery = { state: 'posting' | 'posted'; route: EntryRoute; channel: string; ts?: string;
+  customerOrigin?: CustomerOrigin;
   entry?: string; childSid?: string; caller?: string; callerName?: string; landing?: string; initiated?: number;
   receipt?: SlackReceipt; actionLinks?: boolean; earlyItem?: boolean; postedItem?: string; postedPostcard?: string; awaitingPostcard?: boolean };
 interface Documents {
@@ -38,6 +40,7 @@ interface Client {
   sync: { v1: { services(sid: string): { documents: Documents } } };
 }
 interface Context {
+  customerOrigin?: CustomerOrigin;
   ACCOUNT_SID: string;
   ENTRY_SETTINGS: string;
   SYNC_SERVICE_SID: string;
@@ -73,11 +76,21 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   if (parent.direction !== 'inbound' || !Object.hasOwn(settings.ingress, parent.to) ||
       settings.ingress[parent.to] !== event.route) throw new Error('Parent call does not match the entry route');
 
+  // The scheduled verifier retries when Zoom history is not yet available.
+  // Never publish the unverified bridge From as a customer's callback number.
+  const customer = settings.verifyCustomerOrigins ? context.customerOrigin : undefined;
+  if (settings.verifyCustomerOrigins && !customer) return;
+  if (customer && ((!/^\+[1-9]\d{7,14}$/.test(customer.caller) && !withheldCaller.test(customer.caller)) || !customer.callId ||
+      !publicNumbersFor(settings, event.route).includes(customer.numberCalled))) throw Error('Invalid verified customer origin');
+  const caller = customer?.caller ?? parent.from;
+  const callerName = customer?.name ?? (customer ? undefined : parent.callerName || undefined);
+
   const earlyEntry = await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp), event.route);
   const documents = client.sync.v1.services(context.SYNC_SERVICE_SID).documents;
   const key = 'incoming-' + event.ParentCallSid;
   const document = documents(key);
-  const claim: Delivery = { state: 'posting', route: event.route, channel: context.SLACK_CHANNEL_ID };
+  const claim: Delivery = { state: 'posting', route: event.route, channel: context.SLACK_CHANNEL_ID,
+    ...(customer ? { customerOrigin: customer } : {}) };
   const tracked = publicNumbersFor(settings, event.route).length > 0;
   if (earlyEntry && opensMainItem(settings, event.route)) claim.earlyItem = true;
   if (tracked) {
@@ -90,7 +103,7 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
         delivery.childSid !== event.CallSid || delivery.entry !== parent.to || delivery.caller !== parent.from ||
         !delivery.initiated) throw Error('Cannot confirm early tracked queue alert');
     await context.enqueueTrackedItem({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: delivery.channel,
-      ts: delivery.ts, caller: delivery.caller, name: delivery.callerName, started: delivery.initiated, postedItem: delivery.postedItem,
+      ts: delivery.ts, caller: customer?.caller ?? delivery.caller, name: callerName, started: delivery.initiated, postedItem: delivery.postedItem,
       postedPostcard: delivery.postedPostcard, awaitingPostcard: delivery.awaitingPostcard });
   }
   try {
@@ -106,8 +119,8 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   if (claim.earlyItem && isMainItemRoute(event.route)) {
     try {
       await context.enqueueTrackedItem!({ kind: itemRoutes[event.route].job, parent: event.ParentCallSid, channel: claim.channel,
-        ts: '', prepare: true, caller: parent.from, name: claim.callerName, started: claim.initiated! });
-      const ready = await context.preparedBeforeAlert!(event.ParentCallSid, event.route, parent.from, claim.channel);
+        ts: '', prepare: true, caller, name: callerName, started: claim.initiated! });
+      const ready = await context.preparedBeforeAlert!(event.ParentCallSid, event.route, caller, claim.channel);
       claim.postedItem = ready.item;
       if (event.route === 'queue111' && ready.postcard && publicNumbersFor(settings, event.route).includes(ready.postcard)) {
         claim.postedPostcard = ready.postcard;
@@ -118,7 +131,7 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   }
   if (claim.earlyItem && event.route === 'queue111' && !claim.postedPostcard) claim.awaitingPostcard = true;
   if (process.env.ACTION_CALL_SIGNING_KEY && process.env.ACTION_CALL_BASE_URL) claim.actionLinks = true;
-  const text = incomingMessage({ route: event.route, callerNumber: parent.from, callerName: parent.callerName || undefined,
+  const text = incomingMessage({ route: event.route, callerNumber: caller, callerName,
     parentSid: event.ParentCallSid, mondayItemId: claim.postedItem, earlyItem: claim.earlyItem, verifiedNumberCalled: claim.postedPostcard, awaitingPostcard: claim.awaitingPostcard });
   const result = await post(context.SLACK_BOT_TOKEN, {
     channel: claim.channel, text, unfurl_links: false,

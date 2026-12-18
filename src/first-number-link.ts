@@ -4,6 +4,7 @@ import { EntrySettings, opensMainItem, publicNumbersFor, validateEntry } from '.
 import { isPostcardNumber, queueWithoutPostcardAttribution } from './postcards';
 import { MondayItemInput } from './monday';
 import type { TrackedItemReceipt } from './tracked-queue-item';
+import type { CustomerOrigin } from './customer-origin';
 
 export interface BridgeLeg {
   parentSid: string;
@@ -20,6 +21,7 @@ export interface QueueArrival {
   call_result?: string;
   direction?: string;
   start_time?: string;
+  answer_time?: string;
   end_time?: string;
   caller_did_number?: string;
   callee_did_number?: string;
@@ -28,6 +30,7 @@ export interface QueueArrival {
 }
 
 export interface PostedAlert {
+  customerOrigin?: CustomerOrigin;
   state: string;
   route: string;
   channel: string;
@@ -88,6 +91,7 @@ export interface OriginalMessage {
 export interface QueueIdentity { name: string; kind: string; extension?: string }
 export interface TrackedQueueOutcome { status: 'MISSED' | 'ENDED'; overflow: boolean }
 interface LinkServices {
+  verifiedCustomer?(leg: BridgeLeg): Promise<CustomerOrigin | undefined>;
   trackedQueueOutcome?(call: QueueArrival, landing: string): Promise<TrackedQueueOutcome | undefined>;
   earlyTrackedItem?(parent: string, alert: PostedAlert): Promise<TrackedItemReceipt | undefined>;
   isTrackedItemArchived?(item: string): Promise<boolean>;
@@ -136,14 +140,22 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
     return row.direction === 'inbound' && publicNumbers.includes(row.callee_did_number || '') &&
       sameCaller(other.caller, row.caller_did_number, ownsItem) && elapsed >= -1000 && elapsed <= 15000;
   };
-  const origins = history.filter(row => possibleOrigin(leg, row));
+  const customer = alert.customerOrigin;
+  const verified = customer && await services.verifiedCustomer?.(leg);
+  if (customer && (!verified || ['caller', 'callId', 'numberCalled'].some(k =>
+      customer[k as keyof CustomerOrigin] !== verified[k as keyof CustomerOrigin]))) return 'unverified-origin';
+  if (settings.verifyCustomerOrigins && !customer) return 'unverified-origin';
+  const origins = history.filter(row => customer ? row.call_id === customer.callId &&
+    row.callee_did_number === customer.numberCalled : possibleOrigin(leg, row));
   const origin = origins[0];
   if (!origin?.call_id || !origin.callee_did_number || origin.call_id === zoomId ||
       new Set(origins.map(row => row.call_id + '/' + row.callee_did_number)).size !== 1 ||
-      allLegs.some(other => other.childSid !== leg.childSid && origins.some(row => possibleOrigin(other, row))) ||
+      (!customer && allLegs.some(other => other.childSid !== leg.childSid && origins.some(row => possibleOrigin(other, row)))) ||
       !await services.forwardedTo(origin, alert.entry)) return 'unverified-origin';
   const ts = alert.ts!;
-  const call = { route, callerNumber: leg.caller, callerName: alert.callerName, earlyItem: earlyMain,
+  const caller = customer?.caller ?? leg.caller;
+  const callerName = customer ? customer.name : alert.callerName;
+  const call = { route, callerNumber: caller, callerName, earlyItem: earlyMain,
     parentSid: leg.parentSid, legacyLink: !alert.actionLinks };
   const expected = incomingMessage(call);
   // An in-flight call may still have the exact pre-deployment notification.
@@ -195,7 +207,7 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   if (trackedOutcome) {
     const early = await services.earlyTrackedItem?.(leg.parentSid, alert);
     if (!early) return 'awaiting-item';
-    if (early.channel !== channel || early.ts !== ts || early.caller !== leg.caller || !/^\d+$/.test(early.item) ||
+    if (early.channel !== channel || early.ts !== ts || early.caller !== caller || !/^\d+$/.test(early.item) ||
         (item && item !== early.item) || (alert.postedItem && alert.postedItem !== early.item)) return 'workflow-conflict';
     if (!services.isTrackedItemArchived) throw Error('Missing tracked queue item state reader');
     if (await services.isTrackedItemArchived(early.item)) return 'archived-item';
@@ -211,11 +223,11 @@ export async function linkFirstNumber(leg: BridgeLeg, allLegs: BridgeLeg[], hist
   if (!alreadyLinked && !allowedOriginals.has(originalText)) return 'message-changed';
   if (!apply) return alreadyLinked ? 'already-linked' : item ? 'ready' : 'would-create-item';
   const status = trackedOutcome?.status ?? (arrival.call_result === 'answered' ? 'ANSWERED' : 'ENDED');
-  await services.reserve(leg.parentSid, zoomId, channel, ts, item, leg.caller, leg.initiated, ended, status, ownership);
+  await services.reserve(leg.parentSid, zoomId, channel, ts, item, caller, leg.initiated, ended, status, ownership);
   if (item && !alreadyLinked && !trackedOutcome) await services.ensureNumberCalled?.(item, zoomId, origin.callee_did_number);
   if (!item) {
-    item = await services.createOnce(leg.parentSid, { zoomCallId: zoomId, callerPhone: leg.caller,
-      callerName: alert.callerName, incomingDateIso: new Date(origin.start_time!).toISOString(),
+    item = await services.createOnce(leg.parentSid, { zoomCallId: zoomId, callerPhone: caller,
+      callerName, incomingDateIso: new Date(origin.start_time!).toISOString(),
       callStatus: status, callQueue: trackedOutcome?.overflow ? 'OVERFLOW' : postcard ? 'POSTCARD' : firstQueue?.kind === 'MAIN' ? 'MAIN' : firstQueue?.kind === 'OVERFLOW' ? 'OVERFLOW' :
         firstQueue?.kind === 'ANSWERING_SERVICE' ? 'ANSWERING_SERVICE' : undefined,
       source: ownership.name, numberCalled: origin.callee_did_number });
