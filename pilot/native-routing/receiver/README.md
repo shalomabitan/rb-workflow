@@ -77,7 +77,8 @@ Store settings as a separate SecureString, populated privately:
   },
   "slackToken": "DEDICATED_TEST_CREDENTIAL",
   "slackChannel": "VERIFIED_PRIVATE_TEST_CHANNEL",
-  "mondayToken": "DEDICATED_TEST_CREDENTIAL",
+  "mondayToken": "DEDICATED_TEST_OAUTH_ACCESS_TOKEN",
+  "mondayTokenExpiresAt": 0,
   "mondayBoard": "VERIFIED_PRIVATE_TEST_BOARD_WITHOUT_AUTOMATIONS",
   "phoneColumn": "TEST_BOARD_PHONE_COLUMN_ID",
   "sourceColumn": "TEST_BOARD_TEXT_COLUMN_ID",
@@ -100,3 +101,12 @@ A provisioned disabled stack is not proof of a connected or ready live test.
 Run the parent matrix and 15-minute observation after setup, retaining
 evidence even on failure. Stop pilot calls and disable only pilot resources on
 failure; production stays untouched.
+
+The dedicated Monday app uses OAuth 2.1 with only `items:create`, restricted to
+the private pilot workspace. Store its refresh token separately as an encrypted
+setup credential, never in source. Before the coordinated test, refresh once,
+write the new access token and expiry to settings, and recycle the disabled worker
+to clear cached settings. The worker fails before claiming a call if the token
+is missing an expiry or expires within one minute. OAuth refresh is never in the
+first-alert path. Do not enable the pilot until both callers and its answer device
+are confirmed.

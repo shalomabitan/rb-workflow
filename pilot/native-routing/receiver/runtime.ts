@@ -9,7 +9,7 @@ const db = new DynamoDBClient({ region: 'us-west-2' });
 const sqs = new SQSClient({ region: 'us-west-2' });
 const ssm = new SSMClient({ region: 'us-west-2' });
 type Settings = { profile: Profile; slackToken: string; slackChannel: string; mondayToken: string;
-  mondayBoard: string; phoneColumn: string; sourceColumn: string; didColumn: string;
+  mondayTokenExpiresAt: number; mondayBoard: string; phoneColumn: string; sourceColumn: string; didColumn: string;
   privateTargetsVerified: boolean };
 let settings: Promise<Settings> | undefined;
 function guard(context: Context) {
@@ -57,6 +57,12 @@ export async function worker(event: SQSEvent, context: Context) {
   guard(context);
   if (process.env.PILOT_ENABLED !== 'true') throw Error('Pilot disabled');
   const s = await getSettings();
+  // Check on every invocation, including warm workers, before claiming a call.
+  // Refresh the dedicated OAuth credential before a coordinated test; never delay
+  // alerts for an OAuth exchange or risk partially delivering with an expired token.
+  if (!Number.isFinite(s.mondayTokenExpiresAt) || s.mondayTokenExpiresAt <= Date.now() + 60_000) {
+    throw Error('Dedicated Monday token needs refresh before pilot calls');
+  }
   const table = process.env.PILOT_TABLE!;
   const write = async (pk: string, sk: string, value: unknown, conditional = false) => {
     try {
@@ -86,7 +92,7 @@ export async function worker(event: SQSEvent, context: Context) {
         variables: { b: s.mondayBoard, n: `[ISOLATED TEST] ${e.caller}`, c: JSON.stringify({
           [s.phoneColumn]: { phone: e.caller, countryShortName: 'US' },
           [s.sourceColumn]: 'Native caller-ID pilot', [s.didColumn]: e.did }) } });
-      const r = await post('https://api.monday.com/v2', s.mondayToken, JSON.parse(firstPayload));
+      const r = await post('https://api.monday.com/v2', `Bearer ${s.mondayToken}`, JSON.parse(firstPayload));
       if (!r.data?.create_item?.id) throw Error('Missing Monday receipt');
       return { id: r.data.create_item.id, firstPayload };
     } });
