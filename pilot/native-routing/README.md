@@ -18,7 +18,7 @@ Do not reuse `rb-805-private-voice-pilot`: it invokes the production Yard Sign
 workflow and deliberately rewrites caller ID. Do not touch the stray stack named
 `sls-zoom-workflow-prod` in the stage account.
 
-The pilot receiver is **implemented and tested, but not provisioned**. See
+The pilot receiver is **implemented and tested, with disabled infrastructure prepared separately**. See
 `receiver/README.md` for packaging, setup requirements and delivery limitations.
 It shares the pure caller identity check with production and uses test-only
 notification adapters; it does not exercise the complete production processor.
