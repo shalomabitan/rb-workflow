@@ -113,7 +113,7 @@ export async function link(event?: { job?: string }) {
     const activeRoutes = new Set<EntryRoute>(Object.values(route.settings.ingress));
     for (const entry of activeRoutes) {
       const counts = await runFirstNumber([day, '--apply'], undefined, { route: entry, zoom: config.zoom, skipCompleted: true,
-        recoverAlert: (leg, customerOrigin) => deliverProgress({ ...progressContext(config), customerOrigin }, { route: entry, AccountSid: auth.account,
+        recoverAlert: leg => deliverProgress(progressContext(config), { route: entry, AccountSid: auth.account,
           ParentCallSid: leg.parentSid, CallSid: leg.childSid, To: leg.landing, CallStatus: 'initiated',
           Timestamp: new Date(leg.initiated).toISOString() }) });
       console.log(JSON.stringify({ metric: 'first_number_links', day, route: entry, counts }));

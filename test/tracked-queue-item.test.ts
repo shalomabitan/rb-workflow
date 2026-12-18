@@ -34,6 +34,13 @@ function fixture() {
   vi.mocked(updateSlackMessage).mockResolvedValue({ ok: true, ts: job.ts });
   return { rows, job };
 }
+it('cannot create a new private-bridge item for a queue after native cutover', async () => {
+  const { job } = fixture();
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8003');
+  await openTrackedItem(job);
+  expect(createMondayItem).not.toHaveBeenCalled();
+  expect(updateSlackMessage).not.toHaveBeenCalled();
+});
 it.each([['open-yard-sign-item', 'Yard Sign'], ['open-truck-item', 'Truck'], ['open-radius-item', 'Radius']] as const)(
   'opens one ringing item and links the same Slack message on retries for %s', async (kind, source) => {
   vi.stubEnv('RADIUS_LANDING', '+12125550113');

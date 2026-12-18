@@ -21,7 +21,8 @@ import { actionLink } from './action-call-link';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
-import { configuredTrackedLandings, mainItemRoutes } from './tracked-queues';
+import { configuredTrackedLandings, mainItemRoutes, trackedQueues } from './tracked-queues';
+import { nativeCustomer, nativeCustomerRoutes } from './native-customer';
 import { applyEarlyPostcard, isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
 import { observePostcardRing } from './live-postcards';
 import { turnBulbOff } from './lifx';
@@ -329,20 +330,33 @@ async function processEvent(
   const callId = event.call_id;
   const eventType = event.event_type;
 
+  const identity = nativeCustomer(event);
+
   const postcard = await observePostcardRing(event);
   if (postcard) await applyEarlyPostcard(postcard.parent);
   const existingCall = await getCallRecord(supabase, callId);
+  const ownedNative = (existingCall?.monday_item_id || existingCall?.slack_parent_ts) && nativeCustomerRoutes()
+    .map(route => trackedQueues[route]).find(q => q.extension === existingCall?.main_queue_ext);
+  if (identity?.kind === 'skip' && !ownedNative) {
+    console.log(JSON.stringify({ metric: 'native_customer_skipped', call_id: callId, reason: identity.reason }));
+    return;
+  }
+  const native = identity?.kind === 'customer' ? trackedQueues[identity.route] : ownedNative || undefined;
 
-  const queue = existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
+  const queue = native?.extension ?? existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
   const protectedQueue = needsVerifiedOutcome(queue);
   if (existingCall?.last_processed_rank === verifiedOutcomeRank || !shouldApplyEvent(event, existingCall)) {
     console.log(`Skipping ${eventType} for ${callId}: out-of-order or duplicate`);
     return;
   }
 
-  const classification = await classifyEvent(supabase, event);
+  let classification = await classifyEvent(supabase, event);
+  if (native && !classification.queueConfig) {
+    const queueConfig = await getQueueConfig(supabase, native.extension);
+    if (queueConfig?.enabled) classification = { routeKind: queueConfig.route_kind as RouteKind, queueConfig };
+  }
   const mainLanding = !!event.callee_phone_e164 && [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164);
-  const live = (mainLanding || classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE' ||
+  const live = !native && (mainLanding || classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE' ||
       (classification.routeKind === 'MAIN' && eventType === 'phone.callee_answered')) &&
     (eventType === 'phone.callee_ringing' || eventType === 'phone.callee_answered') &&
     await liveMainBridge(event);
@@ -360,6 +374,12 @@ async function processEvent(
     ? (eventType === 'phone.callee_answered' || previousStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING')
     : mapEventToStatus(eventType, previousStatus);
   const update = buildCallUpdate(event, classification, existingCall, now(), newStatus);
+  if (native && identity?.kind === 'customer') {
+    update.caller_phone_e164 = identity.phone;
+    update.caller_name = identity.name;
+    update.forwarded_by_extension_number = native.extension;
+    update.forwarded_by_name = native.name;
+  }
   if (protectedQueue) {
     if (!existingCall) update.created_at_ms = event.ringing_start_time_ms || event.event_ts_ms;
     update.last_event_id = event.event_id;
@@ -383,15 +403,16 @@ async function processEvent(
       })
     : Promise.resolve();
 
-  const isNewCall = !existingCall;
+  const isNewCall = !existingCall || (!!native && !existingCall.monday_item_id && !existingCall.slack_parent_ts &&
+    ['phone.callee_ringing', 'phone.callee_answered'].includes(eventType));
   const queueLabel = routeKindToQueueLabel(classification.routeKind);
-  const queueName = classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name);
+  const queueName = native?.name ?? (classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name));
 
   // The early alert and its board item share one owner for this dedicated number.
   const bridgeOwnsAlert = !!live || mainLanding ||
-    (isNewCall && await holdPrivateNotice(event));
+    (!native && isNewCall && await holdPrivateNotice(event));
 
-  const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
+  const reviewNotice = !native && isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
   const landings = configuredTrackedLandings();
   const trackedLanding = !!event.callee_phone_e164 && landings.includes(event.callee_phone_e164);
   const possibleTrackedCall = reviewNotice &&
@@ -410,6 +431,7 @@ async function processEvent(
         callStatus: protectedQueue && newStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING',
         callQueue: queueLabel,
         source: queueName,
+        ...(native ? { numberCalled: event.callee_phone_e164 } : {}),
         zoomCallId: callId,
       });
       update.monday_item_id = mondayItemId;

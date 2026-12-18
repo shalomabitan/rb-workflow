@@ -11,7 +11,6 @@ import { createMondayItem, ensureNumberCalled, finishTrackedQueueItem, isIncomin
 import { updateSlackMessage } from '../src/slack';
 import { EntrySettings, publicNumbersFor, validateEntry } from '../src/twilio-entry';
 import { getSupabaseClient } from '../src/supabase';
-import { CustomerOrigin, OriginPath, verifiedCustomerOrigin } from '../src/customer-origin';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -183,7 +182,7 @@ interface WorkerOptions {
   route?: EntryRoute;
   zoom?: ZoomCredentials;
   skipCompleted?: boolean;
-  recoverAlert?: (leg: BridgeLeg, customer?: CustomerOrigin) => Promise<void>;
+  recoverAlert?: (leg: BridgeLeg) => Promise<void>;
 }
 
 export async function runFirstNumber(args: string[], suppliedStore?: FirstNumberStore, options: WorkerOptions = {}) {
@@ -214,15 +213,6 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
   if (!candidates.length) return {} as Record<string, number>;
   const token = await zoomToken(options.zoom);
   const history = await readZoomHistory(token, dates[0], dates[dates.length - 1]);
-  const paths = new Map<string, Promise<OriginPath | undefined>>();
-  const readPath = (row: QueueArrival) => {
-    const id = row.call_history_uuid || row.id;
-    if (!id) return Promise.resolve(undefined);
-    if (!paths.has(id)) paths.set(id, getJson<OriginPath>(new URL('https://api.zoom.us/v2/phone/call_history/' + encodeURIComponent(id)),
-      { headers: { authorization: 'Bearer ' + token } }));
-    return paths.get(id)!;
-  };
-  const verifiedCustomer = (leg: BridgeLeg) => verifiedCustomerOrigin(leg, legs, history, settings, route, readPath);
   async function reserve(parentSid: string, zoomId: string, slackChannel: string, ts: string, observedItem: string | undefined,
     caller: string, started: number, ended: number, status: 'ANSWERED' | 'ENDED' | 'MISSED', queue: QueueIdentity) {
     const data = { parentSid, zoomId, channel: slackChannel, ts };
@@ -251,15 +241,6 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
         (saved.data.monday_item_id && String(saved.data.monday_item_id) !== observedItem)) {
       throw Error('Existing workflow already has a conflicting Slack parent or Monday item');
     }
-    if (settings.verifyCustomerOrigins) {
-      // Reconcile the verified callback into the exact record we just claimed.
-      // The member webhook can have created it earlier with the forwarded ID.
-      let query = db.from('rb_calls').update({ caller_phone_e164: /^\+\d+$/.test(caller) ? caller : null })
-        .eq('call_id', zoomId).eq('slack_parent_ts', ts);
-      query = observedItem ? query.eq('monday_item_id', observedItem) : query.is('monday_item_id', null);
-      const corrected = await query.select('call_id');
-      if (corrected.error || corrected.data?.length !== 1) throw Error('Could not confirm verified customer callback ownership');
-    }
   }
   async function createOnce(parentSid: string, input: MondayItemInput) {
     if (!await claim('item-create-' + input.zoomCallId, { parentSid, zoomId: input.zoomCallId })) return;
@@ -275,7 +256,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
     const saved = await db.from('rb_calls').select('monday_item_id').eq('call_id', zoomId).single();
     if (saved.error || String(saved.data.monday_item_id) !== itemId) throw Error('Existing workflow has another Monday item');
   }
-  const services = { verifiedCustomer, itemForZoomCall: (id: string) => itemForZoomCall(boardToken, id),
+  const services = { itemForZoomCall: (id: string) => itemForZoomCall(boardToken, id),
     workflowOwner: async (id: string) => {
       const r = await getSupabaseClient().from('rb_calls').select('slack_parent_ts,monday_item_id').eq('call_id', id).maybeSingle();
       if (r.error) throw Error('Could not verify existing workflow ownership');
@@ -300,7 +281,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       if (!isTrackedRoute(route) && !alert.earlyItem) throw Error('Unexpected item route');
       const receipt = await trackedItemReceipt(parent, route);
       if (!receipt && mode === '--apply') await enqueueTrackedItem({ kind: itemRoutes[route].job, parent, ts: alert.ts!,
-        channel: alert.channel, caller: alert.customerOrigin?.caller ?? alert.caller!, name: alert.customerOrigin ? alert.customerOrigin.name : alert.callerName, started: alert.initiated!, postedItem: alert.postedItem,
+        channel: alert.channel, caller: alert.caller!, name: alert.callerName, started: alert.initiated!, postedItem: alert.postedItem,
         postedPostcard: alert.postedPostcard, awaitingPostcard: alert.awaitingPostcard });
       return receipt;
     },
@@ -351,12 +332,7 @@ export async function runFirstNumber(args: string[], suppliedStore?: FirstNumber
       const key = 'incoming-' + leg.parentSid;
       let alert = await store.document<PostedAlert>(key);
       if (!alert && options.recoverAlert && Date.now() - leg.initiated < dayMs) {
-        const customer = settings.verifyCustomerOrigins ? await verifiedCustomer(leg) : undefined;
-        if (settings.verifyCustomerOrigins && !customer) {
-          totals['awaiting-customer-proof'] = (totals['awaiting-customer-proof'] || 0) + 1;
-          continue;
-        }
-        await options.recoverAlert(leg, customer);
+        await options.recoverAlert(leg);
         alert = await store.document<PostedAlert>(key);
       }
       status = alert ? await linkFirstNumber(leg, legs, history, alert, settings, channel, queueExt, services, mode === '--apply') : 'missing-alert';

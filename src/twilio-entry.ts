@@ -5,7 +5,6 @@ import { hasPublicNumber, isTrackedRoute, trackedQueues } from './tracked-queues
 
 type RoutingTable = Readonly<Record<string, EntryRoute>>;
 export interface EntrySettings {
-  verifyCustomerOrigins?: boolean;
   ingress: RoutingTable;
   destinations: Partial<Record<EntryRoute, string>>;
   advertised: RoutingTable;
@@ -18,7 +17,6 @@ const phone = /^\+[1-9]\d{7,14}$/;
 // Only routes explicitly enabled in this installation can receive calls.
 // Landing numbers must be outside the set being forwarded by Twilio.
 export function validateEntry(settings: EntrySettings): void {
-  if (settings.verifyCustomerOrigins !== undefined && typeof settings.verifyCustomerOrigins !== 'boolean') throw Error('Invalid customer verification setting');
   const active = Object.entries(settings.ingress);
   if (!active.length) throw new Error('No Twilio entry numbers configured');
   if (settings.publicNumbers) {
