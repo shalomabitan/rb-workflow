@@ -2,7 +2,7 @@ import type { APIGatewayProxyEventV2, Context, SQSEvent } from 'aws-lambda';
 import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb';
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { SSMClient, GetParameterCommand } from '@aws-sdk/client-ssm';
-import { callKey, checkProfile, createReceiver, createWorker, Evidence, Profile } from './core';
+import { callKey, checkProfile, createReceiver, createValidationReceiver, createWorker, Evidence, Profile } from './core';
 
 // Deliberately imports neither ingress.ts nor processor.ts: both bootstrap prod clients.
 const db = new DynamoDBClient({ region: 'us-west-2' });
@@ -31,6 +31,12 @@ function getSettings() {
 }
 export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   guard(context);
+  if (process.env.PILOT_VALIDATION_ONLY === 'true') {
+    const parameter = await ssm.send(new GetParameterCommand({
+      Name: '/rb-native-pilot/isolated/zoom-secret', WithDecryption: true }));
+    if (!parameter.Parameter?.Value) throw Error('Missing dedicated test secret');
+    return createValidationReceiver(parameter.Parameter.Value, Date.now)(event);
+  }
   if (process.env.PILOT_ENABLED !== 'true') return { statusCode: 503, body: 'Pilot disabled' };
   const s = await getSettings();
   return createReceiver({ profile: s.profile, now: Date.now, enqueue: async e => {

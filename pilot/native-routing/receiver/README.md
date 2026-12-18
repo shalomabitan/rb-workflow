@@ -1,4 +1,4 @@
-# Isolated receiver — prepared, not deployed
+# Isolated receiver — separate test deployment
 
 This is a separate pilot, not a deployment of PR #16 or the existing dev stack.
 No production imports, Supabase, LIFX, history lookup, bridge jobs or business
@@ -36,6 +36,12 @@ It creates a separate API, Lambda functions, FIFO/DLQ, retained encrypted eviden
 table, restricted roles, logs and alarms. Both `PILOT_ENABLED` switches are false
 and the worker mapping is disabled. Never enable them during infrastructure
 setup. No production stack is referenced. Use a separate private artifact bucket.
+`PILOT_VALIDATION_ONLY=true` allows signed Zoom CRC responses using the dedicated
+`/rb-native-pilot/isolated/zoom-secret` SecureString. Other valid signed events
+are acknowledged and discarded without persistence or enqueueing, so setup does
+not trigger repeated Zoom deliveries. Missing/invalid signatures are rejected.
+This mode needs neither notification tokens nor a test-caller profile. It is
+separate from `PILOT_ENABLED`, which must stay false until the live test is ready.
 Before activation, inspect the template and settings against the private protected
 routing baseline and verify credential/destination isolation.
 
@@ -81,8 +87,8 @@ Store settings as a separate SecureString, populated privately:
 ```
 
 The template is intentionally invalid until verified real values are supplied.
-Add the pilot DID to the production protected baseline before filling the pilot
-profile's separate company-number list (which must exclude that pilot DID).
+Retain the pilot DID separately from the protected business-number baseline.
+The pilot profile's company-number list must exclude that pilot DID.
 Validate targets against that baseline with the parent preflight; independently
 verify both targets' privacy and credential isolation. The runtime cannot query
 privacy settings, so `privateTargetsVerified` is a required operator attestation.

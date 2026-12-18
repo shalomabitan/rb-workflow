@@ -1,6 +1,29 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { nativeCustomerIdentity } from '../../../src/native-customer-identity';
 
+type Request = { body?: string; isBase64Encoded?: boolean; headers: Record<string, string | undefined> };
+// Setup endpoint: verifies signed CRC requests only; it cannot enqueue calls.
+export function createValidationReceiver(secret: string, now: () => number) {
+  return async (request: Request) => {
+    const raw = request.isBase64Encoded ? Buffer.from(request.body || '', 'base64').toString('utf8') : request.body || '';
+    if (Buffer.byteLength(raw) > 100_000) return { statusCode: 413, body: '' };
+    const headers = Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const ts = headers['x-zm-request-timestamp'] || '';
+    const actual = Buffer.from(headers['x-zm-signature'] || '');
+    const expected = Buffer.from(`v0=${createHmac('sha256', secret).update(`v0:${ts}:${raw}`).digest('hex')}`);
+    if (!/^\d+$/.test(ts) || Math.abs(now() - Number(ts) * 1000) > 300_000 ||
+        actual.length !== expected.length || !timingSafeEqual(actual, expected)) return { statusCode: 401, body: '' };
+    let data;
+    try { data = JSON.parse(raw); } catch { return { statusCode: 400, body: '' }; }
+    if (data?.event !== 'endpoint.url_validation' || typeof data.payload?.plainToken !== 'string') {
+      return { statusCode: 200, body: 'ignored: pilot processing disabled' };
+    }
+    const plainToken = data.payload.plainToken;
+    return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plainToken,
+      encryptedToken: createHmac('sha256', secret).update(plainToken).digest('hex') }) };
+  };
+}
+
 export interface Profile {
   accountId: string; did: string; queue: string; companyNumbers: string[];
   callers: string[]; secret: string; enabled: boolean;

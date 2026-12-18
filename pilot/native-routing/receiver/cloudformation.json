@@ -129,9 +129,14 @@
                   "Action": [
                     "ssm:GetParameter"
                   ],
-                  "Resource": {
-                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/rb-native-pilot/isolated/settings"
-                  }
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/rb-native-pilot/isolated/settings"
+                    },
+                    {
+                      "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/rb-native-pilot/isolated/zoom-secret"
+                    }
+                  ]
                 },
                 {
                   "Effect": "Allow",
@@ -201,7 +206,8 @@
             "PILOT_QUEUE_URL": {
               "Ref": "Queue"
             },
-            "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings"
+            "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings",
+            "PILOT_VALIDATION_ONLY": "true"
           }
         }
       },

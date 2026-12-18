@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ingress, worker } from '../pilot/native-routing/receiver/runtime';
 import type { APIGatewayProxyEventV2, Context, SQSEvent } from 'aws-lambda';
-import { checkProfile, createReceiver, createWorker, Evidence, Profile } from '../pilot/native-routing/receiver/core';
+import { checkProfile, createReceiver, createValidationReceiver, createWorker, Evidence, Profile } from '../pilot/native-routing/receiver/core';
 const now = 1800000000000;
 afterEach(() => vi.unstubAllEnvs());
 it('keeps the provisioned receiver disabled before any secret read or notification', async () => {
@@ -26,6 +26,14 @@ function signed(data: unknown, timestamp = String(now / 1000)) {
   return { body, headers: { 'x-zm-request-timestamp': timestamp,
     'x-zm-signature': `v0=${createHmac('sha256', profile.secret).update(`v0:${timestamp}:${body}`).digest('hex')}` } };
 }
+it('validates the real Zoom connection without a caller profile or notification credentials', async () => {
+  const validate = createValidationReceiver(profile.secret, () => now);
+  expect((await validate(signed({ event: 'endpoint.url_validation', payload: { plainToken: 'setup' } }))).statusCode).toBe(200);
+  expect(await validate(signed(payload()))).toEqual({ statusCode: 200, body: 'ignored: pilot processing disabled' });
+  const forged = signed(payload()); forged.headers['x-zm-signature'] = 'invalid';
+  expect((await validate(forged)).statusCode).toBe(401);
+  expect((await validate(signed({ event: 'endpoint.url_validation', payload: { plainToken: 'setup' } }, String(now / 1000 - 301)))).statusCode).toBe(401);
+});
 it('keeps actual pilot identities and signed raw evidence without a production bootstrap', async () => {
   const enqueue = vi.fn();
   const request = signed(payload());
