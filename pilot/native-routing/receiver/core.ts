@@ -1,0 +1,88 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { nativeCustomerIdentity } from '../../../src/native-customer-identity';
+
+export interface Profile {
+  accountId: string; did: string; queue: string; companyNumbers: string[];
+  callers: string[]; secret: string; enabled: boolean;
+}
+export interface Evidence {
+  callId: string; receivedAt: number; eventAt: number; startAt?: number;
+  caller: string; did: string; queue: string; rawBody: string;
+}
+export interface ReceiverDependencies {
+  profile: Profile; now: () => number;
+  enqueue: (e: Evidence) => Promise<void>;
+}
+export function checkProfile(p: Profile) {
+  const validPhone = (n: string) => /^\+[1-9]\d{7,14}$/.test(n);
+  if (!p.accountId || !p.secret || !validPhone(p.did) || !/^\d{3,8}$/.test(p.queue) ||
+      !p.companyNumbers.length || p.companyNumbers.includes(p.did) ||
+      new Set(p.callers).size < 2 || p.callers.some(n => !validPhone(n) || p.companyNumbers.includes(n) || n === p.did)) {
+    throw Error('Incomplete or unsafe isolated profile');
+  }
+}
+export function createReceiver({ profile: p, now, enqueue }: ReceiverDependencies) {
+  checkProfile(p);
+  return async (request: { body?: string; isBase64Encoded?: boolean; headers: Record<string, string | undefined> }) => {
+    const receivedAt = now();
+    const raw = request.isBase64Encoded ? Buffer.from(request.body || '', 'base64').toString('utf8') : request.body || '';
+    if (Buffer.byteLength(raw) > 100_000) return { statusCode: 413, body: '' };
+    const headers = Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const ts = headers['x-zm-request-timestamp'] || '';
+    const actual = Buffer.from(headers['x-zm-signature'] || '');
+    const expected = Buffer.from(`v0=${createHmac('sha256', p.secret).update(`v0:${ts}:${raw}`).digest('hex')}`);
+    if (!/^\d+$/.test(ts) || Math.abs(receivedAt - Number(ts) * 1000) > 300_000 ||
+        actual.length !== expected.length || !timingSafeEqual(actual, expected)) return { statusCode: 401, body: '' };
+    let data;
+    try { data = JSON.parse(raw); } catch { return { statusCode: 400, body: '' }; }
+    if (data.event === 'endpoint.url_validation' && typeof data.payload?.plainToken === 'string') {
+      const plainToken = data.payload.plainToken;
+      return { statusCode: 200, body: JSON.stringify({ plainToken,
+        encryptedToken: createHmac('sha256', p.secret).update(plainToken).digest('hex') }) };
+    }
+    const o = data.payload?.object;
+    // Filter account and original pilot DID/queue before any persistence or fan-out.
+    if (!p.enabled || data.payload?.account_id !== p.accountId || data.event !== 'phone.callee_ringing' ||
+        !o || o.callee?.phone_number !== p.did ||
+        !((o.forwarded_by?.extension_type === 'callQueue' && String(o.forwarded_by.extension_number) === p.queue) ||
+          (o.callee?.extension_type === 'callQueue' && String(o.callee.extension_number) === p.queue))) {
+      return { statusCode: 200, body: 'ignored' };
+    }
+    const identity = nativeCustomerIdentity(o.caller?.extension_type, o.caller?.phone_number, [...p.companyNumbers, p.did]);
+    if (identity.kind !== 'customer' || !p.callers.includes(identity.phone)) return { statusCode: 200, body: 'ignored' };
+    if (typeof o.call_id !== 'string' || !o.call_id || o.call_id.length > 200 || !Number.isFinite(data.event_ts)) {
+      return { statusCode: 400, body: '' };
+    }
+    const start = Date.parse(o.ringing_start_time);
+    await enqueue({ callId: o.call_id, receivedAt, eventAt: data.event_ts,
+      startAt: Number.isFinite(start) ? start : undefined, caller: identity.phone,
+      did: p.did, queue: p.queue, rawBody: raw });
+    return { statusCode: 200, body: 'accepted' };
+  };
+}
+export const callKey = (id: string) => createHash('sha256').update(id).digest('hex');
+
+export interface WorkerDependencies {
+  claim: (e: Evidence) => Promise<boolean>;
+  slack: (e: Evidence) => Promise<{ id: string; firstPayload: string }>;
+  monday: (e: Evidence) => Promise<{ id: string; firstPayload: string }>;
+  record: (callId: string, evidence: Record<string, unknown>) => Promise<void>;
+  now: () => number;
+}
+export function createWorker(d: WorkerDependencies) {
+  return async (e: Evidence) => {
+    // Durable conditional claim prevents per-member ring/redelivery duplicates.
+    if (!await d.claim(e)) return;
+    const send = async (destination: 'slack' | 'monday') => {
+      try {
+        const result = await d[destination](e);
+        await d.record(e.callId, { destination, ...result, confirmedAt: d.now(),
+          originAt: e.startAt ?? null, originTimingVerified: e.startAt !== undefined });
+      } catch {
+        // Ambiguous API timeouts must not blindly create another customer item.
+        await d.record(e.callId, { destination, failed: true, confirmedAt: d.now(), manualReconciliationRequired: true });
+      }
+    };
+    await Promise.all([send('slack'), send('monday')]);
+  };
+}

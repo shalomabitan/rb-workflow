@@ -18,13 +18,13 @@ Do not reuse `rb-805-private-voice-pilot`: it invokes the production Yard Sign
 workflow and deliberately rewrites caller ID. Do not touch the stray stack named
 `sls-zoom-workflow-prod` in the stage account.
 
-The pilot receiver is **not yet provisioned**. The PR currently restricts native
-routes to the production marketing DIDs/extensions. After a spare DID and test
-queue are verified, prepare a trusted test-profile injection into the same core
-processor for the isolated receiver. Preserve the actual pilot DID, customer
-number and Zoom call ID; do not rewrite captured events to masquerade as a
-production number. Do not relax the production allowlist or activate its flag.
-Keep the test adapter separate from production bootstrap/credentials.
+The pilot receiver is **implemented and tested, but not provisioned**. See
+`receiver/README.md` for packaging, setup requirements and delivery limitations.
+It shares the pure caller identity check with production and uses test-only
+notification adapters; it does not exercise the complete production processor.
+The production route allowlist remains unchanged. The receiver preserves the
+actual pilot DID, caller and call ID; captured events never masquerade as business
+numbers. No production bootstrap or credentials are imported.
 
 ## Read-only Zoom admin export required
 

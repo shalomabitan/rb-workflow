@@ -1,5 +1,6 @@
 import { trackedQueues, TrackedRoute } from './tracked-queues';
 import type { NormalizedEvent } from './types';
+import { nativeCustomerIdentity } from './native-customer-identity';
 
 // Activate only after the public DIDs are routed directly to these Zoom queues.
 // No Twilio handoff or completed-call API is involved in the notification path.
@@ -27,10 +28,7 @@ export function nativeCustomer(event: NormalizedEvent): NativeCustomerDecision |
   // A private bridge landing is a separate call whose caller ID can be the
   // forwarder. It is never evidence of the customer on a native public route.
   if (!queue.publicNumbers.some(n => n === event.callee_phone_e164)) return { kind: 'skip', reason: 'not-native-public-did' };
-  if (event.caller_extension_type !== 'pstn') return { kind: 'skip', reason: 'not-external-caller' };
-  const phone = event.caller_phone_e164;
-  if (!phone || !/^\+[1-9]\d{7,14}$/.test(phone)) return { kind: 'skip', reason: 'no-callback-number' };
-  if (Object.values(trackedQueues).some(q => q.publicNumbers.some(n => n === phone)) ||
-      Object.values(trackedQueues).some(q => process.env[q.landingEnv] === phone)) return { kind: 'skip', reason: 'company-caller-id' };
-  return { kind: 'customer', route, phone, name: event.caller_name };
+  const identity = nativeCustomerIdentity(event.caller_extension_type, event.caller_phone_e164,
+    Object.values(trackedQueues).flatMap(q => [...q.publicNumbers, process.env[q.landingEnv] || '']));
+  return identity.kind === 'skip' ? identity : { ...identity, route, name: event.caller_name };
 }

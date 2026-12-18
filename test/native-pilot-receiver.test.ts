@@ -1,0 +1,63 @@
+import { createHmac } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import { checkProfile, createReceiver, createWorker, Evidence, Profile } from '../pilot/native-routing/receiver/core';
+const now = 1800000000000;
+const profile: Profile = { accountId: 'isolated-account', did: '+12125550999', queue: '7899',
+  companyNumbers: ['+19093590134'], callers: ['+12125550123', '+12125550124'], secret: 'unit-test-only', enabled: true };
+function payload() { return { event: 'phone.callee_ringing', event_ts: now,
+  payload: { account_id: profile.accountId, object: { call_id: 'real-original-call',
+    caller: { extension_type: 'pstn', phone_number: profile.callers[0] },
+    callee: { extension_type: 'callQueue', extension_number: profile.queue, phone_number: profile.did },
+    ringing_start_time: new Date(now - 100).toISOString() } } }; }
+function signed(data: unknown, timestamp = String(now / 1000)) {
+  const body = JSON.stringify(data);
+  return { body, headers: { 'x-zm-request-timestamp': timestamp,
+    'x-zm-signature': `v0=${createHmac('sha256', profile.secret).update(`v0:${timestamp}:${body}`).digest('hex')}` } };
+}
+it('keeps actual pilot identities and signed raw evidence without a production bootstrap', async () => {
+  const enqueue = vi.fn();
+  const request = signed(payload());
+  expect((await createReceiver({ profile, now: () => now, enqueue })(request)).statusCode).toBe(200);
+  expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ caller: profile.callers[0], did: profile.did,
+    queue: profile.queue, callId: 'real-original-call', rawBody: request.body, startAt: now - 100 }));
+});
+it.each(['signature', 'expired', 'account', 'business-did', 'wrong-queue', 'internal', 'company-id', 'unapproved', 'disabled', 'non-ring'])('never enqueues %s', async kind => {
+  const data = payload(); const p = structuredClone(profile);
+  if (kind === 'account') data.payload.account_id = 'other';
+  if (kind === 'business-did') data.payload.object.callee.phone_number = profile.companyNumbers[0];
+  if (kind === 'wrong-queue') data.payload.object.callee.extension_number = '8010';
+  if (kind === 'internal') data.payload.object.caller.extension_type = 'user';
+  if (kind === 'company-id') data.payload.object.caller.phone_number = profile.companyNumbers[0];
+  if (kind === 'unapproved') data.payload.object.caller.phone_number = '+12125550125';
+  if (kind === 'disabled') p.enabled = false;
+  if (kind === 'non-ring') data.event = 'phone.callee_answered';
+  const request = signed(data, kind === 'expired' ? String(now / 1000 - 301) : undefined);
+  if (kind === 'signature') request.body += ' ';
+  const enqueue = vi.fn(); await createReceiver({ profile: p, now: () => now, enqueue })(request);
+  expect(enqueue).not.toHaveBeenCalled();
+});
+it('rejects an incomplete profile and answers only a signed CRC', async () => {
+  expect(() => checkProfile({ ...profile, did: profile.companyNumbers[0] })).toThrow();
+  const enqueue = vi.fn(); const plainToken = 'crc-test';
+  const r = await createReceiver({ profile, now: () => now, enqueue })(signed({ event: 'endpoint.url_validation', payload: { plainToken } }));
+  expect(JSON.parse(r.body)).toEqual({ plainToken, encryptedToken: createHmac('sha256', profile.secret).update(plainToken).digest('hex') });
+  expect(enqueue).not.toHaveBeenCalled();
+});
+const evidence: Evidence = { callId: 'call', receivedAt: now, eventAt: now, caller: profile.callers[0],
+  did: profile.did, queue: profile.queue, rawBody: '{}' };
+it('starts both destinations immediately and suppresses durable-claim redeliveries', async () => {
+  let claimed = false; let finish!: () => void;
+  const slack = vi.fn(async () => { await new Promise<void>(r => { finish = r; }); return { id: 's', firstPayload: 'first slack' }; });
+  const monday = vi.fn(async () => ({ id: 'm', firstPayload: 'first monday' })); const record = vi.fn();
+  const run = createWorker({ now: () => now, claim: async () => { if (claimed) return false; claimed = true; return true; }, slack, monday, record });
+  const pending = run(evidence); await vi.waitFor(() => expect(monday).toHaveBeenCalledOnce());
+  expect(slack).toHaveBeenCalledOnce(); finish(); await pending; await run(evidence);
+  expect(slack).toHaveBeenCalledOnce(); expect(monday).toHaveBeenCalledOnce();
+  expect(record).toHaveBeenCalledWith('call', expect.objectContaining({ originTimingVerified: false, originAt: null }));
+});
+it('records ambiguous destination failure without retrying or blocking the other destination', async () => {
+  const record = vi.fn(); const monday = vi.fn(async () => ({ id: 'm', firstPayload: 'first' }));
+  await createWorker({ now: () => now, claim: async () => true, record, monday, slack: async () => { throw Error('timeout'); } })(evidence);
+  expect(monday).toHaveBeenCalledOnce();
+  expect(record).toHaveBeenCalledWith('call', expect.objectContaining({ destination: 'slack', manualReconciliationRequired: true }));
+});
