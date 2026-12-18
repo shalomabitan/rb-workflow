@@ -29,7 +29,15 @@ npx esbuild pilot/native-routing/receiver/runtime.ts --bundle --platform=node --
 
 No credentials are required to bundle. Do not import production bootstrap.
 
-## Provisioning contract (not yet executed)
+## Isolated provisioning
+
+`cloudformation.json` provisions only in stage account 488762301321 / us-west-2.
+It creates a separate API, Lambda functions, FIFO/DLQ, retained encrypted evidence
+table, restricted roles, logs and alarms. Both `PILOT_ENABLED` switches are false
+and the worker mapping is disabled. Never enable them during infrastructure
+setup. No production stack is referenced. Use a separate private artifact bucket.
+Before activation, inspect the template and settings against the private protected
+routing baseline and verify credential/destination isolation.
 
 Use only AWS **488762301321 / us-west-2**. Create a new stack with names prefixed
 `rb-native-pilot-`: private encrypted DynamoDB table (`pk`, `sk`, 30-day TTL
@@ -81,7 +89,8 @@ privacy settings, so `privateTargetsVerified` is a required operator attestation
 
 Keep `enabled:false` until setup review and tester coordination. Nothing here
 changes `NATIVE_CUSTOMER_QUEUE_EXTENSIONS` or production assignments. The spare
-DID is still missing; no stack, endpoint, signing app, channel or board has been
-provisioned. Run the parent matrix and 15-minute observation after setup, retaining
+DID and resource readiness are recorded privately in the operator's setup evidence.
+A provisioned disabled stack is not proof of a connected or ready live test.
+Run the parent matrix and 15-minute observation after setup, retaining
 evidence even on failure. Stop pilot calls and disable only pilot resources on
 failure; production stays untouched.

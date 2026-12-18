@@ -31,6 +31,7 @@ function getSettings() {
 }
 export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   guard(context);
+  if (process.env.PILOT_ENABLED !== 'true') return { statusCode: 503, body: 'Pilot disabled' };
   const s = await getSettings();
   return createReceiver({ profile: s.profile, now: Date.now, enqueue: async e => {
     await sqs.send(new SendMessageCommand({ QueueUrl: process.env.PILOT_QUEUE_URL,
@@ -48,6 +49,7 @@ async function post(url: string, token: string, body: unknown) {
 }
 export async function worker(event: SQSEvent, context: Context) {
   guard(context);
+  if (process.env.PILOT_ENABLED !== 'true') throw Error('Pilot disabled');
   const s = await getSettings();
   const table = process.env.PILOT_TABLE!;
   const write = async (pk: string, sk: string, value: unknown, conditional = false) => {

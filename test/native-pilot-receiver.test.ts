@@ -1,7 +1,19 @@
 import { createHmac } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ingress, worker } from '../pilot/native-routing/receiver/runtime';
+import type { APIGatewayProxyEventV2, Context, SQSEvent } from 'aws-lambda';
 import { checkProfile, createReceiver, createWorker, Evidence, Profile } from '../pilot/native-routing/receiver/core';
 const now = 1800000000000;
+afterEach(() => vi.unstubAllEnvs());
+it('keeps the provisioned receiver disabled before any secret read or notification', async () => {
+  vi.stubEnv('AWS_REGION', 'us-west-2'); vi.stubEnv('PILOT_TABLE', 'rb-native-pilot-isolated');
+  vi.stubEnv('PILOT_QUEUE_URL', 'https://sqs.us-west-2.amazonaws.com/488762301321/rb-native-pilot-isolated.fifo');
+  vi.stubEnv('PILOT_SETTINGS_PATH', '/rb-native-pilot/isolated/settings'); vi.stubEnv('PILOT_ENABLED', 'false');
+  const context = { invokedFunctionArn: 'arn:aws:lambda:us-west-2:488762301321:function:rb-native-pilot-isolated-ingress' } as Context;
+  expect(await ingress({} as APIGatewayProxyEventV2, context)).toEqual({ statusCode: 503, body: 'Pilot disabled' });
+  await expect(worker({} as SQSEvent, context)).rejects.toThrow('Pilot disabled');
+  await expect(ingress({} as APIGatewayProxyEventV2, { ...context, invokedFunctionArn: 'arn:aws:lambda:us-west-2:928621976240:function:wrong' })).rejects.toThrow('Isolated runtime guard failed');
+});
 const profile: Profile = { accountId: 'isolated-account', did: '+12125550999', queue: '7899',
   companyNumbers: ['+19093590134'], callers: ['+12125550123', '+12125550124'], secret: 'unit-test-only', enabled: true };
 function payload() { return { event: 'phone.callee_ringing', event_ts: now,
