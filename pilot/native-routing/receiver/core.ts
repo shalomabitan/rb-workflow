@@ -40,7 +40,7 @@ export function checkProfile(p: Profile) {
   const validPhone = (n: string) => /^\+[1-9]\d{7,14}$/.test(n);
   if (!p.accountId || !p.secret || !validPhone(p.did) || !/^\d{3,8}$/.test(p.queue) ||
       !p.companyNumbers.length || p.companyNumbers.includes(p.did) ||
-      new Set(p.callers).size < 2 || p.callers.some(n => !validPhone(n) || p.companyNumbers.includes(n) || n === p.did)) {
+      new Set(p.callers).size < 1 || p.callers.some(n => !validPhone(n) || p.companyNumbers.includes(n) || n === p.did)) {
     throw Error('Incomplete or unsafe isolated profile');
   }
 }

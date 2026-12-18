@@ -81,3 +81,8 @@ it('records ambiguous destination failure without retrying or blocking the other
   expect(monday).toHaveBeenCalledOnce();
   expect(record).toHaveBeenCalledWith('call', expect.objectContaining({ destination: 'slack', manualReconciliationRequired: true }));
 });
+
+it('allows an authorized one-phone smoke test but never an empty caller allowlist', () => {
+  expect(() => checkProfile({ ...profile, callers: [profile.callers[0]] })).not.toThrow();
+  expect(() => checkProfile({ ...profile, callers: [] })).toThrow();
+});
