@@ -1,0 +1,114 @@
+# Isolated receiver — separate test deployment
+
+This is a separate pilot, not a deployment of PR #16 or the existing dev stack.
+No production imports, Supabase, LIFX, history lookup, bridge jobs or business
+phone routing are used. `core.ts` shares the pure identity check used by PR #16.
+It does **not** exercise the entire production processor or its status/action
+links; a passing pilot cannot certify those untested paths.
+
+The HTTPS ingress checks a timing-safe Zoom signature and five-minute timestamp
+window, signed CRC, Zoom account, original pilot DID, pilot queue, external PSTN
+identity and an authorized test-caller allowlist. It queues only eligible rings.
+The separate worker claims each original call with a durable DynamoDB conditional
+write, then sends Slack and Monday in parallel. First payloads, receipts, Zoom ringing timestamp when present and confirmation
+times stay in isolated storage. The ringing timestamp is not the original inbound
+arrival time and never certifies original-arrival latency. Reconcile arrival and
+pickup against completed Zoom history afterward; history must never gate delivery.
+Missing or ambiguous original timing is unverified, never a latency pass.
+
+Delivery is deliberately at most once after claim. A timeout can mean an API
+accepted a request without returning its ID. It is recorded for manual
+reconciliation; retries never blindly create a second item. A crash after claim
+also needs reconciliation. Any missing/ambiguous result fails the live test.
+
+## Packaging
+
+From the repo root:
+
+```
+npx esbuild pilot/native-routing/receiver/runtime.ts --bundle --platform=node --target=node22 --format=cjs --outfile=/tmp/rb-native-pilot/runtime.js
+```
+
+No credentials are required to bundle. Do not import production bootstrap.
+
+## Isolated provisioning
+
+`cloudformation.json` provisions only in stage account 488762301321 / us-west-2.
+It creates a separate API, Lambda functions, FIFO/DLQ, retained encrypted evidence
+table, restricted roles, logs and alarms. Both `PILOT_ENABLED` switches are false
+and the worker mapping is disabled. Never enable them during infrastructure
+setup. No production stack is referenced. Use a separate private artifact bucket.
+`PILOT_VALIDATION_ONLY=true` allows signed Zoom CRC responses using the dedicated
+`/rb-native-pilot/isolated/zoom-secret` SecureString. Other valid signed events
+are acknowledged and discarded without persistence or enqueueing, so setup does
+not trigger repeated Zoom deliveries. Missing/invalid signatures are rejected.
+This mode needs neither notification tokens nor a test-caller profile. It is
+separate from `PILOT_ENABLED`, which must stay false until the live test is ready.
+Before activation, inspect the template and settings against the private protected
+routing baseline and verify credential/destination isolation.
+
+Use only AWS **488762301321 / us-west-2**. Create a new stack with names prefixed
+`rb-native-pilot-`: private encrypted DynamoDB table (`pk`, `sk`, 30-day TTL
+attribute `expires`), FIFO SQS queue plus DLQ, HTTPS ingress and FIFO worker.
+Runtime handlers: `runtime.ingress` and `runtime.worker`; Node 22, worker timeout
+20 seconds, FIFO batch size 1, visibility >=120 seconds, maxReceiveCount 2.
+Enable point-in-time recovery and block public table access through IAM. Restrict
+queue sends to the ingress role and worker reads to its role; no other producers.
+Ingress needs only SendMessage and the dedicated SSM settings read. Worker needs
+only table PutItem, queue consume and that same SSM read. Retain logs for 14 days;
+never log raw bodies, credentials or caller numbers in CloudWatch. Alarm on DLQ,
+errors and evidence of missing/ambiguous notification results.
+
+Configure `PILOT_TABLE`, `PILOT_QUEUE_URL`, `PILOT_SETTINGS_PATH` (must begin
+`/rb-native-pilot/`). Never mount production SSM parameters or Supabase secrets.
+Use a dedicated Zoom webhook app/subscription and signing secret; do not modify
+the existing production endpoint or expand permissions without review.
+
+Store settings as a separate SecureString, populated privately:
+
+```
+{
+  "profile": {
+    "accountId": "VERIFIED_ZOOM_ACCOUNT_ID",
+    "did": "VERIFIED_NEW_TEST_DID",
+    "queue": "VERIFIED_NEW_UNUSED_EXTENSION",
+    "companyNumbers": ["COMPLETE_PROTECTED_BUSINESS_NUMBER_BASELINE"],
+    "callers": ["AUTHORIZED_TEST_PHONE_1", "AUTHORIZED_TEST_PHONE_2"],
+    "secret": "DEDICATED_PILOT_ZOOM_SIGNING_SECRET",
+    "enabled": false
+  },
+  "slackToken": "DEDICATED_TEST_CREDENTIAL",
+  "slackChannel": "VERIFIED_PRIVATE_TEST_CHANNEL",
+  "mondayToken": "DEDICATED_TEST_OAUTH_ACCESS_TOKEN",
+  "mondayTokenExpiresAt": 0,
+  "mondayBoard": "VERIFIED_PRIVATE_TEST_BOARD_WITHOUT_AUTOMATIONS",
+  "phoneColumn": "TEST_BOARD_PHONE_COLUMN_ID",
+  "sourceColumn": "TEST_BOARD_TEXT_COLUMN_ID",
+  "didColumn": "TEST_BOARD_TEXT_COLUMN_ID",
+  "privateTargetsVerified": false
+}
+```
+
+The template is intentionally invalid until verified real values are supplied.
+Retain the pilot DID separately from the protected business-number baseline.
+The pilot profile's company-number list must exclude that pilot DID.
+Validate targets against that baseline with the parent preflight; independently
+verify both targets' privacy and credential isolation. The runtime cannot query
+privacy settings, so `privateTargetsVerified` is a required operator attestation.
+
+Keep `enabled:false` until setup review and tester coordination. Nothing here
+changes `NATIVE_CUSTOMER_QUEUE_EXTENSIONS` or production assignments. The spare
+DID and resource readiness are recorded privately in the operator's setup evidence.
+A provisioned disabled stack is not proof of a connected or ready live test.
+Run the parent matrix and 15-minute observation after setup, retaining
+evidence even on failure. Stop pilot calls and disable only pilot resources on
+failure; production stays untouched.
+
+The dedicated Monday app uses OAuth 2.1 with only `items:create`, restricted to
+the private pilot workspace. Store its refresh token separately as an encrypted
+setup credential, never in source. Before the coordinated test, refresh once,
+write the new access token and expiry to settings, and recycle the disabled worker
+to clear cached settings. The worker fails before claiming a call if the token
+is missing an expiry or expires within one minute. OAuth refresh is never in the
+first-alert path. Do not enable the pilot until both callers and its answer device
+are confirmed.

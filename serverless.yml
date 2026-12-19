@@ -24,6 +24,8 @@ provider:
     MONDAY_API_TOKEN: ${ssm:/zoom-workflow/monday-api-token}
     SLACK_BOT_TOKEN: ${ssm:/zoom-workflow/slack-bot-token}
     SLACK_CHANNEL_ID: ${ssm:/zoom-workflow/slack-channel-id}
+    # Inactive until a reviewed public-DID cutover; never infer customers from a private forwarding leg.
+    NATIVE_CUSTOMER_QUEUE_EXTENSIONS: ${ssm:/zoom-workflow/first-number/native-customer-queues, ''}
     LIFX_TOKEN: ${ssm:/zoom-workflow/lifx-token, ''}
     LIFX_BULB_LABEL: ${ssm:/zoom-workflow/lifx-bulb-label, 'Call center bulb 1'}
     IDEMPOTENCY_TTL_SECONDS: "86400"

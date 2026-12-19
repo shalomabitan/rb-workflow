@@ -6,6 +6,7 @@ import { isPostcardNumber } from './postcards';
 import { itemRoutes, ItemRoute, isMainItemRoute, MainItemRoute } from './tracked-queues';
 import { incomingMessage } from './incoming-alerts';
 import { updateSlackMessage } from './slack';
+import { nativeCustomerRoutes } from './native-customer';
 
 export interface TrackedItemJob {
   kind: typeof itemRoutes[ItemRoute]['job']; parent: string; channel: string; ts: string; caller: string; name?: string; started: number;
@@ -110,6 +111,7 @@ export async function openTrackedItem(job: TrackedItemJob) {
       !job.caller || !Number.isFinite(job.started)) throw Error('Invalid tracked queue board request');
   if (route === 'queue111' && job.prepare) await identifyPostcard(job.caller, job.started, { parent: job.parent });
   let receipt = await trackedItemReceipt(job.parent, route, false);
+  if (!receipt && nativeCustomerRoutes().some(native => native === route)) return;
   if (!receipt) {
     const age = Date.now() - job.started;
     if (age < -300_000 || age > 86_400_000) throw Error('Review stale tracked queue item request');
