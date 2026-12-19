@@ -130,3 +130,11 @@ receipt time is captured before loading settings. Validation-only mode still
 discards events without storing call evidence. The diagnostics distinguish a
 rejected delivered webhook from one never observed; they cannot recover a call
 missing from Zoom/carrier history or guarantee a ring event for direct voicemail.
+
+Refresh the dedicated Monday credential while the pilot is paused with:
+`AWS_PROFILE=roofbuddy-stage npx ts-node scripts/refresh-native-pilot-monday.ts`.
+Run as one operator; never run concurrent refreshes. The helper skips a refresh
+when the stored token still has more than an hour, accepts an omitted refresh
+scope as unchanged, and encrypts each rotating candidate before metadata
+validation. Failures do not trigger automatic retries. Restart the paused
+worker after replacing cached settings before the next coordinated trial.
