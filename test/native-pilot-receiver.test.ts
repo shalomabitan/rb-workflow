@@ -95,3 +95,28 @@ it('does not certify original-arrival latency from a later ringing timestamp', a
   expect(record).toHaveBeenCalledWith('call', expect.objectContaining({
     ringingAt: now, originAt: null, originTimingVerified: false }));
 });
+
+it.each(['accepted', 'internal', 'unapproved', 'wrong-queue', 'other-account', 'invalid-signature'])('records safe pilot diagnostics for %s', async kind => {
+  const data = payload();
+  if (kind === 'internal') data.payload.object.caller.extension_type = 'user';
+  if (kind === 'unapproved') data.payload.object.caller.phone_number = '+12125550125';
+  if (kind === 'wrong-queue') data.payload.object.callee.extension_number = '8001';
+  if (kind === 'other-account') data.payload.account_id = 'other';
+  const request = signed(data);
+  if (kind === 'invalid-signature') request.body += ' ';
+  const observe = vi.fn(); const enqueue = vi.fn();
+  await createReceiver({ profile, now: () => now, enqueue, observe })(request);
+  if (kind === 'other-account' || kind === 'invalid-signature') { expect(observe).not.toHaveBeenCalled(); return; }
+  const decision = { accepted: 'accepted', internal: 'not-external-caller', unapproved: 'caller-not-allowlisted', 'wrong-queue': 'incomplete-pilot-route' }[kind];
+  expect(observe).toHaveBeenCalledWith({ metric: 'pilot_ingress', at: now, decision, callKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  const logged = JSON.stringify(observe.mock.calls);
+  expect(logged).not.toContain(data.payload.object.caller.phone_number);
+  expect(logged).not.toContain(profile.did);
+  expect(logged).not.toContain(data.payload.object.call_id);
+  expect(enqueue).toHaveBeenCalledTimes(kind === 'accepted' ? 1 : 0);
+});
+it('keeps diagnostics failures out of alert delivery', async () => {
+  const enqueue = vi.fn();
+  const r = await createReceiver({ profile, now: () => now, enqueue, observe: () => { throw Error('diagnostics failed'); } })(signed(payload()));
+  expect(r.body).toBe('accepted'); expect(enqueue).toHaveBeenCalledOnce();
+});

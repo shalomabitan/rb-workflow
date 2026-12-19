@@ -30,6 +30,7 @@ function getSettings() {
   })();
 }
 export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
+  const receivedAt = Date.now();
   guard(context);
   if (process.env.PILOT_VALIDATION_ONLY === 'true') {
     const parameter = await ssm.send(new GetParameterCommand({
@@ -39,7 +40,8 @@ export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   }
   if (process.env.PILOT_ENABLED !== 'true') return { statusCode: 503, body: 'Pilot disabled' };
   const s = await getSettings();
-  return createReceiver({ profile: s.profile, now: Date.now, enqueue: async e => {
+  return createReceiver({ profile: s.profile, now: () => receivedAt,
+    observe: e => console.info(JSON.stringify(e)), enqueue: async e => {
     await sqs.send(new SendMessageCommand({ QueueUrl: process.env.PILOT_QUEUE_URL,
       MessageBody: JSON.stringify(e), MessageGroupId: callKey(e.callId),
       MessageDeduplicationId: callKey(e.callId) }));

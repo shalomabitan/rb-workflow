@@ -26,7 +26,7 @@ also needs reconciliation. Any missing/ambiguous result fails the live test.
 From the repo root:
 
 ```
-npx esbuild pilot/native-routing/receiver/runtime.ts --bundle --platform=node --target=node22 --format=cjs --outfile=/tmp/rb-native-pilot/runtime.js
+npx esbuild pilot/native-routing/receiver/runtime.ts --bundle --minify --platform=node --target=node22 --format=cjs --outfile=/tmp/rb-native-pilot/runtime.js
 ```
 
 No credentials are required to bundle. Do not import production bootstrap.
@@ -112,3 +112,21 @@ to clear cached settings. The worker fails before claiming a call if the token
 is missing an expiry or expires within one minute. OAuth refresh is never in the
 first-alert path. Do not enable the pilot until both callers and its answer device
 are confirmed.
+
+## Isolated delay investigation changes
+
+Use 512 MB for both separate pilot functions to increase available CPU, and minify
+the receiver bundle. These changes reduce avoidable initialization overhead but do
+not prove the five-second end-to-end target. Keep the pilot queue greeting disabled
+for the next diagnostic trial: Zoom plays it before routing, so it can delay the
+ringing event. Do not copy this change to production queues. Reconcile actual
+arrival and pickup from Zoom history after every trial.
+
+When call processing is explicitly enabled, signed events matching the pilot DID
+or queue emit a small pilot_ingress diagnostic with a hashed call key and an
+accept/ignore reason. It never logs phone numbers, raw payloads, signing material,
+or other account/route events; diagnostic failures cannot fail delivery. Ingress
+receipt time is captured before loading settings. Validation-only mode still
+discards events without storing call evidence. The diagnostics distinguish a
+rejected delivered webhook from one never observed; they cannot recover a call
+missing from Zoom/carrier history or guarantee a ring event for direct voicemail.

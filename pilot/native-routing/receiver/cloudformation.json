@@ -196,7 +196,7 @@
           }
         },
         "Timeout": 10,
-        "MemorySize": 256,
+        "MemorySize": 512,
         "Environment": {
           "Variables": {
             "PILOT_ENABLED": "false",
@@ -341,7 +341,7 @@
           }
         },
         "Timeout": 20,
-        "MemorySize": 256,
+        "MemorySize": 512,
         "Environment": {
           "Variables": {
             "PILOT_ENABLED": "false",

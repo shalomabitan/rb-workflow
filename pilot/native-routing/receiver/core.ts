@@ -35,6 +35,7 @@ export interface Evidence {
 export interface ReceiverDependencies {
   profile: Profile; now: () => number;
   enqueue: (e: Evidence) => Promise<void>;
+  observe?: (e: { metric: 'pilot_ingress'; at: number; callKey?: string; decision: string }) => void;
 }
 export function checkProfile(p: Profile) {
   const validPhone = (n: string) => /^\+[1-9]\d{7,14}$/.test(n);
@@ -44,7 +45,7 @@ export function checkProfile(p: Profile) {
     throw Error('Incomplete or unsafe isolated profile');
   }
 }
-export function createReceiver({ profile: p, now, enqueue }: ReceiverDependencies) {
+export function createReceiver({ profile: p, now, enqueue, observe }: ReceiverDependencies) {
   checkProfile(p);
   return async (request: { body?: string; isBase64Encoded?: boolean; headers: Record<string, string | undefined> }) => {
     const receivedAt = now();
@@ -64,22 +65,34 @@ export function createReceiver({ profile: p, now, enqueue }: ReceiverDependencie
         encryptedToken: createHmac('sha256', p.secret).update(plainToken).digest('hex') }) };
     }
     const o = data.payload?.object;
-    // Filter account and original pilot DID/queue before any persistence or fan-out.
-    if (!p.enabled || data.payload?.account_id !== p.accountId || data.event !== 'phone.callee_ringing' ||
-        !o || o.callee?.phone_number !== p.did ||
-        !((o.forwarded_by?.extension_type === 'callQueue' && String(o.forwarded_by.extension_number) === p.queue) ||
-          (o.callee?.extension_type === 'callQueue' && String(o.callee.extension_number) === p.queue))) {
-      return { statusCode: 200, body: 'ignored' };
-    }
+    // Never log another account/route, a phone number, or a raw payload.
+    if (data.payload?.account_id !== p.accountId || !o) return { statusCode: 200, body: 'ignored' };
+    const pilotQueue = (o.forwarded_by?.extension_type === 'callQueue' && String(o.forwarded_by.extension_number) === p.queue) ||
+      (o.callee?.extension_type === 'callQueue' && String(o.callee.extension_number) === p.queue);
+    const pilotDid = o.callee?.phone_number === p.did;
+    if (!pilotDid && !pilotQueue) return { statusCode: 200, body: 'ignored' };
+    const audit = (decision: string) => {
+      try { observe?.({ metric: 'pilot_ingress', at: receivedAt, decision,
+        ...(typeof o.call_id === 'string' && o.call_id.length <= 200 ? { callKey: callKey(o.call_id) } : {}) }); }
+      catch { /* Optional diagnostics must never delay or fail notifications. */ }
+    };
+    const ignored = (reason: string) => { audit(reason); return { statusCode: 200, body: 'ignored' }; };
+    if (!p.enabled) return ignored('disabled');
+    if (data.event !== 'phone.callee_ringing') return ignored('not-ringing');
+    if (!pilotDid || !pilotQueue) return ignored('incomplete-pilot-route');
     const identity = nativeCustomerIdentity(o.caller?.extension_type, o.caller?.phone_number, [...p.companyNumbers, p.did]);
-    if (identity.kind !== 'customer' || !p.callers.includes(identity.phone)) return { statusCode: 200, body: 'ignored' };
+    if (identity.kind !== 'customer') return ignored(identity.reason);
+    if (!p.callers.includes(identity.phone)) return ignored('caller-not-allowlisted');
     if (typeof o.call_id !== 'string' || !o.call_id || o.call_id.length > 200 || !Number.isFinite(data.event_ts)) {
-      return { statusCode: 400, body: '' };
+      audit('invalid-call-evidence'); return { statusCode: 400, body: '' };
     }
     const start = Date.parse(o.ringing_start_time);
-    await enqueue({ callId: o.call_id, receivedAt, eventAt: data.event_ts,
-      startAt: Number.isFinite(start) ? start : undefined, caller: identity.phone,
-      did: p.did, queue: p.queue, rawBody: raw });
+    try {
+      await enqueue({ callId: o.call_id, receivedAt, eventAt: data.event_ts,
+        startAt: Number.isFinite(start) ? start : undefined, caller: identity.phone,
+        did: p.did, queue: p.queue, rawBody: raw });
+    } catch (error) { audit('enqueue-failed'); throw error; }
+    audit('accepted');
     return { statusCode: 200, body: 'accepted' };
   };
 }
