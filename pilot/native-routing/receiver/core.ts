@@ -100,7 +100,9 @@ export function createWorker(d: WorkerDependencies) {
       try {
         const result = await d[destination](e);
         await d.record(e.callId, { destination, ...result, confirmedAt: d.now(),
-          originAt: e.startAt ?? null, originTimingVerified: e.startAt !== undefined });
+          // Zoom ringing_start_time can follow original inbound arrival by seconds.
+          // History may establish that earlier time afterward, outside delivery.
+          ringingAt: e.startAt ?? null, originAt: null, originTimingVerified: false });
       } catch {
         // Ambiguous API timeouts must not blindly create another customer item.
         await d.record(e.callId, { destination, failed: true, confirmedAt: d.now(), manualReconciliationRequired: true });

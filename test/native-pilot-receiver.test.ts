@@ -86,3 +86,12 @@ it('allows an authorized one-phone smoke test but never an empty caller allowlis
   expect(() => checkProfile({ ...profile, callers: [profile.callers[0]] })).not.toThrow();
   expect(() => checkProfile({ ...profile, callers: [] })).toThrow();
 });
+
+it('does not certify original-arrival latency from a later ringing timestamp', async () => {
+  const record = vi.fn();
+  await createWorker({ now: () => now + 3000, claim: async () => true, record,
+    slack: async () => ({ id: 's', firstPayload: 'first' }),
+    monday: async () => ({ id: 'm', firstPayload: 'first' }) })({ ...evidence, startAt: now });
+  expect(record).toHaveBeenCalledWith('call', expect.objectContaining({
+    ringingAt: now, originAt: null, originTimingVerified: false }));
+});

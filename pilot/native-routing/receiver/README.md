@@ -10,9 +10,11 @@ The HTTPS ingress checks a timing-safe Zoom signature and five-minute timestamp
 window, signed CRC, Zoom account, original pilot DID, pilot queue, external PSTN
 identity and an authorized test-caller allowlist. It queues only eligible rings.
 The separate worker claims each original call with a durable DynamoDB conditional
-write, then sends Slack and Monday in parallel. First payloads, receipts, original
-ring timestamp when present and confirmation times stay in isolated storage.
-Missing original timestamps are explicitly unverified, never a latency pass.
+write, then sends Slack and Monday in parallel. First payloads, receipts, Zoom ringing timestamp when present and confirmation
+times stay in isolated storage. The ringing timestamp is not the original inbound
+arrival time and never certifies original-arrival latency. Reconcile arrival and
+pickup against completed Zoom history afterward; history must never gate delivery.
+Missing or ambiguous original timing is unverified, never a latency pass.
 
 Delivery is deliberately at most once after claim. A timeout can mean an API
 accepted a request without returning its ID. It is recorded for manual
