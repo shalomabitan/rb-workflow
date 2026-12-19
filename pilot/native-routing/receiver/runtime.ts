@@ -1,13 +1,8 @@
 import type { APIGatewayProxyEventV2, Context, SQSEvent } from 'aws-lambda';
-import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb';
-import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
-import { SSMClient, GetParameterCommand } from '@aws-sdk/client-ssm';
+import { awsJson } from './aws-json';
 import { callKey, checkProfile, createReceiver, createValidationReceiver, createWorker, Evidence, Profile } from './core';
 
 // Deliberately imports neither ingress.ts nor processor.ts: both bootstrap prod clients.
-const db = new DynamoDBClient({ region: 'us-west-2' });
-const sqs = new SQSClient({ region: 'us-west-2' });
-const ssm = new SSMClient({ region: 'us-west-2' });
 type Settings = { profile: Profile; slackToken: string; slackChannel: string; mondayToken: string;
   mondayTokenExpiresAt: number; mondayBoard: string; phoneColumn: string; sourceColumn: string; didColumn: string;
   privateTargetsVerified: boolean };
@@ -20,8 +15,9 @@ function guard(context: Context) {
 }
 function getSettings() {
   return settings ??= (async () => {
-    const result = await ssm.send(new GetParameterCommand({ Name: process.env.PILOT_SETTINGS_PATH!, WithDecryption: true }));
-    const s: Settings = JSON.parse(result.Parameter!.Value!);
+    const result = await awsJson<{ Parameter: { Value: string } }>('getParameter', {
+      Name: process.env.PILOT_SETTINGS_PATH!, WithDecryption: true });
+    const s: Settings = JSON.parse(result.Parameter.Value);
     checkProfile(s.profile);
     // Explicit setup attestation is required; IDs/secrets must be test destinations only.
     if (!s.privateTargetsVerified || !s.slackToken || !s.mondayToken || !/^[CG][A-Z0-9]+$/.test(s.slackChannel) ||
@@ -33,8 +29,8 @@ export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   const receivedAt = Date.now();
   guard(context);
   if (process.env.PILOT_VALIDATION_ONLY === 'true') {
-    const parameter = await ssm.send(new GetParameterCommand({
-      Name: '/rb-native-pilot/isolated/zoom-secret', WithDecryption: true }));
+    const parameter = await awsJson<{ Parameter: { Value: string } }>('getParameter', {
+      Name: '/rb-native-pilot/isolated/zoom-secret', WithDecryption: true });
     if (!parameter.Parameter?.Value) throw Error('Missing dedicated test secret');
     return createValidationReceiver(parameter.Parameter.Value, Date.now)(event);
   }
@@ -42,9 +38,9 @@ export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   const s = await getSettings();
   return createReceiver({ profile: s.profile, now: () => receivedAt,
     observe: e => console.info(JSON.stringify(e)), enqueue: async e => {
-    await sqs.send(new SendMessageCommand({ QueueUrl: process.env.PILOT_QUEUE_URL,
-      MessageBody: JSON.stringify(e), MessageGroupId: callKey(e.callId),
-      MessageDeduplicationId: callKey(e.callId) }));
+    await awsJson('sendMessage', { QueueUrl: process.env.PILOT_QUEUE_URL,
+      MessageBody: JSON.stringify({ ...e, apiGatewayAt: event.requestContext?.timeEpoch }), MessageGroupId: callKey(e.callId),
+      MessageDeduplicationId: callKey(e.callId) });
   } })(event);
 }
 async function post(url: string, token: string, body: unknown) {
@@ -56,9 +52,11 @@ async function post(url: string, token: string, body: unknown) {
   return result;
 }
 export async function worker(event: SQSEvent, context: Context) {
+  const workerStartedAt = Date.now();
   guard(context);
   if (process.env.PILOT_ENABLED !== 'true') throw Error('Pilot disabled');
   const s = await getSettings();
+  const settingsReadyAt = Date.now();
   // Check on every invocation, including warm workers, before claiming a call.
   // Refresh the dedicated OAuth credential before a coordinated test; never delay
   // alerts for an OAuth exchange or risk partially delivering with an expired token.
@@ -68,10 +66,10 @@ export async function worker(event: SQSEvent, context: Context) {
   const table = process.env.PILOT_TABLE!;
   const write = async (pk: string, sk: string, value: unknown, conditional = false) => {
     try {
-      await db.send(new PutItemCommand({ TableName: table, Item: {
+      await awsJson('putItem', { TableName: table, Item: {
         pk: { S: pk }, sk: { S: sk }, evidence: { S: JSON.stringify(value) },
         expires: { N: String(Math.floor(Date.now() / 1000) + 30 * 86400) } },
-      ...(conditional ? { ConditionExpression: 'attribute_not_exists(pk)' } : {}) }));
+      ...(conditional ? { ConditionExpression: 'attribute_not_exists(pk)' } : {}) });
       return true;
     } catch (error) {
       if (conditional && (error as Error).name === 'ConditionalCheckFailedException') return false;
@@ -90,16 +88,20 @@ export async function worker(event: SQSEvent, context: Context) {
       return { id: r.ts, firstPayload };
     },
     monday: async e => {
-      const firstPayload = JSON.stringify({ query: 'mutation ($b: ID!, $n: String!, $c: JSON!) { create_item(board_id:$b,item_name:$n,column_values:$c) { id } }',
+      const firstPayload = JSON.stringify({ query: 'mutation ($b: ID!, $n: String!, $c: JSON!) { create_item(board_id:$b,item_name:$n,column_values:$c) { id created_at } }',
         variables: { b: s.mondayBoard, n: `[ISOLATED TEST] ${e.caller}`, c: JSON.stringify({
           [s.phoneColumn]: { phone: e.caller, countryShortName: 'US' },
           [s.sourceColumn]: 'Native caller-ID pilot', [s.didColumn]: e.did }) } });
       const r = await post('https://api.monday.com/v2', `Bearer ${s.mondayToken}`, JSON.parse(firstPayload));
       if (!r.data?.create_item?.id) throw Error('Missing Monday receipt');
-      return { id: r.data.create_item.id, firstPayload };
+      return { id: r.data.create_item.id, firstPayload, providerCreatedAt: r.data.create_item.created_at };
     } });
   for (const record of event.Records) {
     const e: Evidence = JSON.parse(record.body);
+    e.workerStartedAt = workerStartedAt;
+    e.settingsReadyAt = settingsReadyAt;
+    const sentAt = Number(record.attributes?.SentTimestamp);
+    if (Number.isFinite(sentAt)) e.sqsSentAt = sentAt;
     // Worker fails closed even for an improperly injected SQS message.
     if (!s.profile.enabled || e.did !== s.profile.did || e.queue !== s.profile.queue ||
         !s.profile.callers.includes(e.caller) || [...s.profile.companyNumbers, e.did].includes(e.caller)) continue;

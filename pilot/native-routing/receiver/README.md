@@ -115,7 +115,7 @@ are confirmed.
 
 ## Isolated delay investigation changes
 
-Use 512 MB for both separate pilot functions to increase available CPU, and minify
+Use 1769 MB (one vCPU) for both separate pilot functions to increase available CPU, and minify
 the receiver bundle. These changes reduce avoidable initialization overhead but do
 not prove the five-second end-to-end target. Keep the pilot queue greeting disabled
 for the next diagnostic trial: Zoom plays it before routing, so it can delay the
@@ -138,3 +138,22 @@ when the stored token still has more than an hour, accepts an omitted refresh
 scope as unchanged, and encrypts each rotating candidate before metadata
 validation. Failures do not trigger automatic retries. Restart the paused
 worker after replacing cached settings before the next coordinated trial.
+
+The Lambda-only AWS JSON transport uses the existing maintained Smithy SigV4
+signer and Node hash implementation, with only SSM GetParameter, SQS SendMessage
+and DynamoDB PutItem enabled. Endpoints and region are fixed; runtime account and
+resource guards remain mandatory. Session credentials come from the Lambda role.
+No new IAM permissions are required, and ambiguous writes are not automatically
+retried. Operator scripts continue to use the full AWS SDK/CLI. The minified
+runtime shrinks from about 865 KB to 154 KB. Live protocol interoperability must
+be checked in stage with notifications disabled before enabling a new trial.
+
+The dedicated pilot Zoom subscription now includes ringing, answered, missed and
+ended events with the same existing Phone Read permission. Only a verified
+external ringing event may create notifications; other lifecycle events record
+privacy-safe diagnostic type/timestamps and hashed call ownership. They cannot
+create duplicate customer entries. New evidence separates gateway receipt, handler
+receipt, queue send, worker/settings/claim and per-destination request/confirmation
+times. Monday returns its own created_at as supporting evidence, whose timestamp
+precision must still be respected. None of these changes proves five-second
+original-arrival delivery until the next live trial.

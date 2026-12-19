@@ -31,11 +31,13 @@ export interface Profile {
 export interface Evidence {
   callId: string; receivedAt: number; eventAt: number; startAt?: number;
   caller: string; did: string; queue: string; rawBody: string;
+  apiGatewayAt?: number; workerStartedAt?: number; settingsReadyAt?: number; sqsSentAt?: number;
 }
 export interface ReceiverDependencies {
   profile: Profile; now: () => number;
   enqueue: (e: Evidence) => Promise<void>;
-  observe?: (e: { metric: 'pilot_ingress'; at: number; callKey?: string; decision: string }) => void;
+  observe?: (e: { metric: 'pilot_ingress'; at: number; callKey?: string; decision: string;
+    eventType: string; eventAt?: number; answeredAt?: number }) => void;
 }
 export function checkProfile(p: Profile) {
   const validPhone = (n: string) => /^\+[1-9]\d{7,14}$/.test(n);
@@ -72,7 +74,13 @@ export function createReceiver({ profile: p, now, enqueue, observe }: ReceiverDe
     const pilotDid = o.callee?.phone_number === p.did;
     if (!pilotDid && !pilotQueue) return { statusCode: 200, body: 'ignored' };
     const audit = (decision: string) => {
+      const events: Record<string, string> = { 'phone.callee_ringing': 'ringing',
+        'phone.callee_answered': 'answered', 'phone.callee_missed': 'missed', 'phone.callee_ended': 'ended' };
+      const answeredAt = data.event === 'phone.callee_answered' ? Date.parse(o.answer_start_time) : NaN;
       try { observe?.({ metric: 'pilot_ingress', at: receivedAt, decision,
+        eventType: events[data.event] ?? 'other',
+        ...(Number.isFinite(data.event_ts) ? { eventAt: data.event_ts } : {}),
+        ...(Number.isFinite(answeredAt) ? { answeredAt } : {}),
         ...(typeof o.call_id === 'string' && o.call_id.length <= 200 ? { callKey: callKey(o.call_id) } : {}) }); }
       catch { /* Optional diagnostics must never delay or fail notifications. */ }
     };
@@ -101,18 +109,24 @@ export const callKey = (id: string) => createHash('sha256').update(id).digest('h
 export interface WorkerDependencies {
   claim: (e: Evidence) => Promise<boolean>;
   slack: (e: Evidence) => Promise<{ id: string; firstPayload: string }>;
-  monday: (e: Evidence) => Promise<{ id: string; firstPayload: string }>;
+  monday: (e: Evidence) => Promise<{ id: string; firstPayload: string; providerCreatedAt?: string }>;
   record: (callId: string, evidence: Record<string, unknown>) => Promise<void>;
   now: () => number;
 }
 export function createWorker(d: WorkerDependencies) {
   return async (e: Evidence) => {
+    const claimStartedAt = d.now();
     // Durable conditional claim prevents per-member ring/redelivery duplicates.
     if (!await d.claim(e)) return;
+    const claimedAt = d.now();
     const send = async (destination: 'slack' | 'monday') => {
+      const dispatchedAt = d.now();
       try {
         const result = await d[destination](e);
-        await d.record(e.callId, { destination, ...result, confirmedAt: d.now(),
+        await d.record(e.callId, { destination, ...result, dispatchedAt, confirmedAt: d.now(),
+          claimStartedAt, claimedAt, workerStartedAt: e.workerStartedAt ?? null,
+          settingsReadyAt: e.settingsReadyAt ?? null, sqsSentAt: e.sqsSentAt ?? null,
+          apiGatewayAt: e.apiGatewayAt ?? null, ingressReceivedAt: e.receivedAt,
           // Zoom ringing_start_time can follow original inbound arrival by seconds.
           // History may establish that earlier time afterward, outside delivery.
           ringingAt: e.startAt ?? null, originAt: null, originTimingVerified: false });

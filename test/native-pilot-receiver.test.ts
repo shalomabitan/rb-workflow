@@ -108,7 +108,7 @@ it.each(['accepted', 'internal', 'unapproved', 'wrong-queue', 'other-account', '
   await createReceiver({ profile, now: () => now, enqueue, observe })(request);
   if (kind === 'other-account' || kind === 'invalid-signature') { expect(observe).not.toHaveBeenCalled(); return; }
   const decision = { accepted: 'accepted', internal: 'not-external-caller', unapproved: 'caller-not-allowlisted', 'wrong-queue': 'incomplete-pilot-route' }[kind];
-  expect(observe).toHaveBeenCalledWith({ metric: 'pilot_ingress', at: now, decision, callKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(observe).toHaveBeenCalledWith({ metric: 'pilot_ingress', at: now, eventType: 'ringing', eventAt: now, decision, callKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
   const logged = JSON.stringify(observe.mock.calls);
   expect(logged).not.toContain(data.payload.object.caller.phone_number);
   expect(logged).not.toContain(profile.did);
@@ -119,4 +119,14 @@ it('keeps diagnostics failures out of alert delivery', async () => {
   const enqueue = vi.fn();
   const r = await createReceiver({ profile, now: () => now, enqueue, observe: () => { throw Error('diagnostics failed'); } })(signed(payload()));
   expect(r.body).toBe('accepted'); expect(enqueue).toHaveBeenCalledOnce();
+});
+
+it('audits answered events without creating a second customer notification', async () => {
+  const data = payload() as any; data.event = 'phone.callee_answered';
+  data.payload.object.answer_start_time = new Date(now + 15000).toISOString();
+  const enqueue = vi.fn(); const observe = vi.fn();
+  await createReceiver({ profile, now: () => now, enqueue, observe })(signed(data));
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(observe).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'answered',
+    answeredAt: now + 15000, decision: 'not-ringing' }));
 });
