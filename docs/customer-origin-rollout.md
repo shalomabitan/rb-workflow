@@ -107,5 +107,7 @@ Before any native activation, populate and review the complete E.164 inventory
 in `/zoom-workflow/first-number/company-numbers`; it resolves to
 `NATIVE_COMPANY_NUMBERS`. Missing/malformed/incomplete known-number configuration
 fails closed. This branch does not write that production parameter or enable the
-native routes. Nine explicit offline release gates and 259 regression tests pass;
-full fixed-candidate integration still requires the separate guarded test setup.
+native routes. Nine explicit offline release gates and 270 regression tests pass;
+the fixed initial-notification processor is now connected to a guarded private
+FIFO test setup. Live customer timing and the full status/action/recording path
+remain unverified.

@@ -13,7 +13,7 @@ npx vitest run --config pilot/native-routing/release-checks/vitest.config.ts
 They are release requirements, not intentionally inverted expectations. They
 now pass after the candidate corrections; the original failed evidence is retained
 separately. Do not skip, invert or weaken them to label a release ready. The
-default 259-test suite remains a
+default 270-test suite remains a
 separate regression check. A normal `npm test` pass does not clear these gates.
 
 The nine release requirements cover independent Slack delivery, durable

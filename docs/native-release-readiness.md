@@ -41,7 +41,7 @@ proof of a deployed full candidate workflow.
 | Company caller IDs | A known Roof Buddy primary DID outside the three marketing lists is accepted as a PSTN customer | Use a verified complete business-number inventory (including public numbers and internal landings), fail closed on company/missing identities, and test all caller-ID choices |
 
 Candidate runtime corrections are now implemented on the inactive branch. The
-three requirements above pass, alongside 259 default regression tests, TypeScript
+three requirements above pass, alongside 270 default regression tests, TypeScript
 and a processor bundle. No runtime deployment is included.
 Do not copy the isolated adapter's timing or durable-claim guarantees onto the
 production handler merely because it shares the identity helper.
@@ -95,7 +95,7 @@ this is distinct from the already passed isolated observation.
 
 ## Current preparation status
 
-- Regression suite: 259 passing; TypeScript and processor bundle pass.
+- Regression suite: 270 passing; TypeScript and processor bundle pass.
 - Explicit release gates: nine passing; original failed evidence retained.
 - Google Voice is a prepared second-origin option; delivered identity still unverified.
 - Fresh full Zoom inventory export/hash is outstanding. Admin portal export is
@@ -133,11 +133,14 @@ marketing/configured landing numbers. Known postcard business numbers are also
 rejected. Supply the complete current exported company-number inventory only
 after review; no production parameter was written by these changes.
 
-The existing live private pilot still runs the separate receiver artifact
-receiver-connect-v8b.zip. It can verify Google Voice's external identity and
-upstream two-origin routing, but cannot prove these production-processor fixes
-live. For full candidate tests, first provision the guarded representative private
-handler/storage/schema described above, with the fixed native delivery adapter
-and reviewed test-route bindings that preserve actual test DIDs. Do not activate
-the public native queues or send synthetic events to the ordinary dev stack.
-Keep the pilot paused until a coordinated test window.
+The private pilot now runs receiver-candidate-v9.zip through its own FIFO worker,
+using the actual fixed processor and guarded test-only call-record/provider
+adapters. The real pilot DID/queue are bound to Radius through an injected catalog;
+production keeps its default catalog. A paused IAM-only live probe verified native
+claims/receipts, consistent reads and conditional duplicate rejection without
+provider calls; signed CRC also passed. Only then was the private path armed for
+the two authorized callers. Customer timing is not yet verified on this deployed
+path. Its minimal board supports initial identity/source/Number Called only;
+status, recording, Action Call and representative production database integration
+remain separate checks. Do not activate public queues or use the ordinary dev
+stack for these tests. See receiver/README.md for evidence namespaces and scope.
