@@ -3,7 +3,7 @@ import { awsJson } from './aws-json';
 import { postMonday, prepareMondayConnection } from './monday-transport';
 import { callKey, checkProfile, createReceiver, createValidationReceiver, createWorker, Evidence, Profile } from './core';
 
-// Deliberately imports neither ingress.ts nor processor.ts: both bootstrap prod clients.
+// The candidate imports are lazy-bootstrap and receive only guarded private adapters.
 type Settings = { profile: Profile; slackToken: string; slackChannel: string; mondayToken: string;
   mondayTokenExpiresAt: number; mondayBoard: string; phoneColumn: string; sourceColumn: string; didColumn: string;
   privateTargetsVerified: boolean };
@@ -62,9 +62,14 @@ async function post(url: string, token: string, body: unknown) {
 export async function worker(event: SQSEvent, context: Context) {
   const workerStartedAt = Date.now();
   guard(context);
+  const probe = (event as SQSEvent & { privateProbe?: string }).privateProbe;
+  if (process.env.PILOT_CANDIDATE_MODE === 'true' && process.env.PILOT_ENABLED === 'false' &&
+      event.Records?.length === 0 && probe) return (await import('./candidate')).checkPrivateCandidateTransport(await getSettings(), probe);
   if (process.env.PILOT_ENABLED !== 'true') throw Error('Pilot disabled');
+  const candidateModule = process.env.PILOT_CANDIDATE_MODE === 'true' ? import('./candidate') : undefined;
   const s = await getSettings();
   const settingsReadyAt = Date.now();
+  const candidate = candidateModule ? (await candidateModule).createPrivateCandidate(s, post) : undefined;
   for (const record of event.Records) {
     const e: Evidence = JSON.parse(record.body);
     e.workerStartedAt = workerStartedAt;
@@ -75,7 +80,8 @@ export async function worker(event: SQSEvent, context: Context) {
     if (!s.profile.enabled || e.did !== s.profile.did || e.queue !== s.profile.queue ||
         !s.profile.callers.includes(e.caller) || [...s.profile.companyNumbers, e.did].includes(e.caller)) continue;
     e.deliveryMode = 'queued';
-    await dispatch(e, s);
+    if (candidate) await candidate(e);
+    else await dispatch(e, s);
   }
 }
 

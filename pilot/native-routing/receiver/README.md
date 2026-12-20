@@ -213,3 +213,52 @@ and Monday service time remain external. Deploy only to the paused isolated
 resources, verify CRC and duplicate replay, then recycle only ingress before the
 next cold test. Fresh caller timing and untouched voicemail timeout must pass live
 before moving on; production and PR activation remain out of scope.
+
+## Fixed-processor private connection
+
+`PILOT_CANDIDATE_MODE=true` connects the existing verified ingress to its own
+FIFO queue and invokes the actual `createProcessorHandler` in the worker.
+`PILOT_DIRECT_DELIVERY=false`; it must not run the old direct notification adapter
+at the same time. Queue groups use original-call hashes. The candidate module is
+loaded only inside the guarded worker, alongside private settings retrieval.
+Production Lambda entry points initialize clients lazily, so importing pure
+normalization/the injected processor cannot bootstrap production Supabase.
+
+The private adapter hard-pins account/region/resource checks, existing private
+board/channel and the real test DID/queue. Its call-record adapter stores rows in
+the isolated encrypted DynamoDB table under `candidate-call/`; it is not a
+connection to production Supabase. The actual fixed native delivery ledger uses
+`native-delivery/`, conditional claims/receipts and strongly consistent Query.
+Worker IAM adds Query only on that isolated table; ingress sends only to its own
+FIFO queue. No production credential variables, Action Call signing capability,
+production database or live notification destination is allowed in the adapter.
+
+Only a dependency-injected test route catalog maps the actual unpublished pilot
+DID/extension to the selected route name (`radius` initially). The real Zoom body,
+caller number, dialed DID, queue and original call ID are never rewritten into
+public-business identities. Production uses its default immutable route catalog.
+The private company inventory includes both the protected company numbers and
+pilot DID, while the caller allowlist remains the two authorized external numbers.
+
+First provider payloads, IDs and delivery phases are retained under
+`candidate-evidence/<callId>` (`arrival`, `slack`, `monday`). Call records/evidence
+expire after 30 days; native ownership does not auto-expire. Old hash-key pilot
+receipts remain historical and must not be used to count new candidate calls.
+Verification must count the new namespaces and live private messages/items.
+
+This connection tests classification, first identity/source/Number Called,
+independent Slack/Monday delivery, FIFO handling and durable retry receipts in the
+actual fixed processor. The minimal private board has no production status,
+recording or Action Call automation. Lifecycle events remain diagnostic-only in
+this phase, and those broader integrations still require separate guarded setup.
+Alerts/items are prefixed ISOLATED CANDIDATE; the first route binding is Radius.
+
+An IAM-only empty-record worker invocation can run `privateProbe` with a fresh UUID
+only while worker/profile processing are disabled. It verifies the real native
+claim, strongly consistent read, receipts and conditional conflict without any
+provider call. Its keys begin `native-delivery/setup-native-`; mark only those
+exact setup rows with short expiry after inspection. Never count them as customer
+calls or reopen a customer claim to rerun a probe. No HTTP route exposes this check.
+Deploy paused, run signed CRC and this probe, inspect empty queues/privacy/credential
+expiry, then enable only the isolated FIFO worker and ingress for the coordinated
+cellphone/Google Voice checks. Keep production and PR activation unchanged.

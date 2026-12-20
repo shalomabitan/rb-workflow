@@ -159,6 +159,18 @@
                       "Arn"
                     ]
                   }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sqs:SendMessage"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Queue",
+                      "Arn"
+                    ]
+                  }
                 }
               ]
             }
@@ -208,8 +220,9 @@
             },
             "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings",
             "PILOT_VALIDATION_ONLY": "true",
-            "PILOT_DIRECT_DELIVERY": "true",
-            "PILOT_PRECONNECT_MONDAY": "true"
+            "PILOT_DIRECT_DELIVERY": "false",
+            "PILOT_PRECONNECT_MONDAY": "true",
+            "PILOT_CANDIDATE_MODE": "true"
           }
         }
       },
@@ -288,7 +301,8 @@
                 {
                   "Effect": "Allow",
                   "Action": [
-                    "dynamodb:PutItem"
+                    "dynamodb:PutItem",
+                    "dynamodb:Query"
                   ],
                   "Resource": {
                     "Fn::GetAtt": [
@@ -353,7 +367,12 @@
             "PILOT_QUEUE_URL": {
               "Ref": "Queue"
             },
-            "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings"
+            "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings",
+            "PILOT_CANDIDATE_MODE": "true",
+            "BRIDGE_NOTICE_TABLE": {
+              "Ref": "Table"
+            },
+            "PILOT_CANDIDATE_ROUTE": "radius"
           }
         }
       },

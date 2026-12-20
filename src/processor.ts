@@ -22,7 +22,7 @@ import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } fro
 import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
 import { configuredTrackedLandings, mainItemRoutes, trackedQueues } from './tracked-queues';
-import { nativeCustomer, nativeCustomerRoutes } from './native-customer';
+import { nativeCustomer, nativeCustomerRoutes, NativeQueueCatalog } from './native-customer';
 import { deliverNativeOnce, nativeDeliveryStore, NativeDeliveryStore } from './native-delivery';
 import { applyEarlyPostcard, isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
 import { observePostcardRing } from './live-postcards';
@@ -40,6 +40,7 @@ export interface ProcessorDependencies {
   lifxOff: () => Promise<void>;
   now: () => number;
   nativeDelivery?: NativeDeliveryStore;
+  nativeQueues?: NativeQueueCatalog;
 }
 
 // ===================
@@ -332,18 +333,19 @@ async function processEvent(
   const callId = event.call_id;
   const eventType = event.event_type;
 
-  const identity = nativeCustomer(event);
+  const nativeQueues = deps.nativeQueues || trackedQueues;
+  const identity = nativeCustomer(event, nativeQueues);
 
   const postcard = await observePostcardRing(event);
   if (postcard) await applyEarlyPostcard(postcard.parent);
   const existingCall = await getCallRecord(supabase, callId);
-  const ownedNative = (existingCall?.monday_item_id || existingCall?.slack_parent_ts) && nativeCustomerRoutes()
-    .map(route => trackedQueues[route]).find(q => q.extension === existingCall?.main_queue_ext);
+  const ownedNative = (existingCall?.monday_item_id || existingCall?.slack_parent_ts) && nativeCustomerRoutes(nativeQueues)
+    .map(route => nativeQueues[route]).find(q => q.extension === existingCall?.main_queue_ext);
   if (identity?.kind === 'skip' && !ownedNative) {
     console.log(JSON.stringify({ metric: 'native_customer_skipped', call_id: callId, reason: identity.reason }));
     return;
   }
-  const native = identity?.kind === 'customer' ? trackedQueues[identity.route] : ownedNative || undefined;
+  const native = identity?.kind === 'customer' ? nativeQueues[identity.route] : ownedNative || undefined;
 
   const queue = native?.extension ?? existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
   const protectedQueue = needsVerifiedOutcome(queue);
@@ -581,10 +583,12 @@ export function createProcessorHandler(deps: ProcessorDependencies) {
 // ===================
 // Default Handler (Lambda Entry Point)
 // ===================
-const config = loadConfig();
-const supabase = getSupabaseClient();
-
-export const handler = createProcessorHandler({
+let defaultHandler: ReturnType<typeof createProcessorHandler> | undefined;
+function productionHandler() {
+  if (defaultHandler) return defaultHandler;
+  const config = loadConfig();
+  const supabase = getSupabaseClient();
+  return defaultHandler = createProcessorHandler({
   config,
   supabase,
   mondayCreate: (input) => createMondayItem(config.mondayApiToken, input),
@@ -594,4 +598,7 @@ export const handler = createProcessorHandler({
   lifxOff: () =>
     config.lifxToken ? turnBulbOff(config.lifxToken, config.lifxBulbLabel) : Promise.resolve(),
   now: () => Date.now(),
-});
+  });
+}
+// Importing the dependency-injected processor must never initialize production clients.
+export const handler = (event: SQSEvent) => productionHandler()(event);
