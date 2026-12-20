@@ -479,12 +479,9 @@ export function createIngressHandler(deps: IngressDependencies) {
 // ===================
 // Default Handler (Lambda Entry Point)
 // ===================
-const config = loadConfig();
-const supabase = getSupabaseClient();
-const sqsClient = new SQSClient({});
-
-export const handler = createIngressHandler({
-  config,
-  supabase,
-  sqsClient,
-});
+let defaultHandler: ReturnType<typeof createIngressHandler> | undefined;
+// Pure normalization can be imported by an isolated adapter without prod clients.
+export const handler = (event: APIGatewayProxyEventV2) => {
+  defaultHandler ??= createIngressHandler({ config: loadConfig(), supabase: getSupabaseClient(), sqsClient: new SQSClient({}) });
+  return defaultHandler(event);
+};

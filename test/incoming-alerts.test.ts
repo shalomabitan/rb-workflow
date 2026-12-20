@@ -65,6 +65,22 @@ describe.each([['yardSign', '+18449228339'], ['truck', '+18668528339'], ['radius
     expect(context.enqueueTrackedItem).toHaveBeenCalledTimes(2);
     expect(context.enqueueTrackedItem).toHaveBeenLastCalledWith(expect.objectContaining({ parent, channel: context.SLACK_CHANNEL_ID, ts: '12345.6789' }));
   });
+  it('does not post a new private-bridge alert after the queue moves to native routing', async () => {
+    const { context, event } = harness();
+    context.enqueueTrackedItem = vi.fn();
+    context.ENTRY_SETTINGS = JSON.stringify(config);
+    const client = context.getTwilioClient();
+    client.calls = () => ({ fetch: async () => ({ to: entry, from: number, direction: 'inbound' }) });
+    context.getTwilioClient = () => client;
+    const post = vi.fn();
+    const extension = { yardSign: '8003', truck: '8013', radius: '8010' }[route];
+    vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', extension);
+    try {
+      await deliverProgress(context, { ...event, route, To: landing }, post);
+      expect(post).not.toHaveBeenCalled();
+      expect(context.enqueueTrackedItem).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
 });
 
 describe('existing Slack layout', () => {

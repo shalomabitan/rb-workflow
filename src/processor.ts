@@ -21,7 +21,9 @@ import { actionLink } from './action-call-link';
 import { postSlackMessage, formatNewCallMessage, formatStatusUpdateMessage } from './slack';
 import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
-import { configuredTrackedLandings, mainItemRoutes } from './tracked-queues';
+import { configuredTrackedLandings, mainItemRoutes, trackedQueues } from './tracked-queues';
+import { nativeCustomer, nativeCustomerRoutes, NativeQueueCatalog } from './native-customer';
+import { deliverNativeOnce, nativeDeliveryStore, NativeDeliveryStore } from './native-delivery';
 import { applyEarlyPostcard, isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
 import { observePostcardRing } from './live-postcards';
 import { turnBulbOff } from './lifx';
@@ -37,6 +39,8 @@ export interface ProcessorDependencies {
   slackPost: (channel: string, text: string, threadTs?: string) => Promise<{ ok: boolean; ts?: string }>;
   lifxOff: () => Promise<void>;
   now: () => number;
+  nativeDelivery?: NativeDeliveryStore;
+  nativeQueues?: NativeQueueCatalog;
 }
 
 // ===================
@@ -329,20 +333,34 @@ async function processEvent(
   const callId = event.call_id;
   const eventType = event.event_type;
 
+  const nativeQueues = deps.nativeQueues || trackedQueues;
+  const identity = nativeCustomer(event, nativeQueues);
+
   const postcard = await observePostcardRing(event);
   if (postcard) await applyEarlyPostcard(postcard.parent);
   const existingCall = await getCallRecord(supabase, callId);
+  const ownedNative = (existingCall?.monday_item_id || existingCall?.slack_parent_ts) && nativeCustomerRoutes(nativeQueues)
+    .map(route => nativeQueues[route]).find(q => q.extension === existingCall?.main_queue_ext);
+  if (identity?.kind === 'skip' && !ownedNative) {
+    console.log(JSON.stringify({ metric: 'native_customer_skipped', call_id: callId, reason: identity.reason }));
+    return;
+  }
+  const native = identity?.kind === 'customer' ? nativeQueues[identity.route] : ownedNative || undefined;
 
-  const queue = existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
+  const queue = native?.extension ?? existingCall?.main_queue_ext ?? event.forwarded_by_extension_number;
   const protectedQueue = needsVerifiedOutcome(queue);
   if (existingCall?.last_processed_rank === verifiedOutcomeRank || !shouldApplyEvent(event, existingCall)) {
     console.log(`Skipping ${eventType} for ${callId}: out-of-order or duplicate`);
     return;
   }
 
-  const classification = await classifyEvent(supabase, event);
+  let classification = await classifyEvent(supabase, event);
+  if (native && !classification.queueConfig) {
+    const queueConfig = await getQueueConfig(supabase, native.extension);
+    if (queueConfig?.enabled) classification = { routeKind: queueConfig.route_kind as RouteKind, queueConfig };
+  }
   const mainLanding = !!event.callee_phone_e164 && [process.env.FIRST_NUMBER_LANDING, process.env.MENU_LANDING].includes(event.callee_phone_e164);
-  const live = (mainLanding || classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE' ||
+  const live = !native && (mainLanding || classification.routeKind === 'OVERFLOW' || classification.routeKind === 'ANSWERING_SERVICE' ||
       (classification.routeKind === 'MAIN' && eventType === 'phone.callee_answered')) &&
     (eventType === 'phone.callee_ringing' || eventType === 'phone.callee_answered') &&
     await liveMainBridge(event);
@@ -360,6 +378,12 @@ async function processEvent(
     ? (eventType === 'phone.callee_answered' || previousStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING')
     : mapEventToStatus(eventType, previousStatus);
   const update = buildCallUpdate(event, classification, existingCall, now(), newStatus);
+  if (native && identity?.kind === 'customer') {
+    update.caller_phone_e164 = identity.phone;
+    update.caller_name = identity.name;
+    update.forwarded_by_extension_number = native.extension;
+    update.forwarded_by_name = native.name;
+  }
   if (protectedQueue) {
     if (!existingCall) update.created_at_ms = event.ringing_start_time_ms || event.event_ts_ms;
     update.last_event_id = event.event_id;
@@ -383,15 +407,16 @@ async function processEvent(
       })
     : Promise.resolve();
 
-  const isNewCall = !existingCall;
+  const isNewCall = !existingCall || (!!native && !existingCall.monday_item_id && !existingCall.slack_parent_ts &&
+    ['phone.callee_ringing', 'phone.callee_answered'].includes(eventType));
   const queueLabel = routeKindToQueueLabel(classification.routeKind);
-  const queueName = classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name);
+  const queueName = native?.name ?? (classification.queueConfig && queueWithoutPostcardAttribution(classification.queueConfig.name));
 
   // The early alert and its board item share one owner for this dedicated number.
   const bridgeOwnsAlert = !!live || mainLanding ||
-    (isNewCall && await holdPrivateNotice(event));
+    (!native && isNewCall && await holdPrivateNotice(event));
 
-  const reviewNotice = isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
+  const reviewNotice = !native && isNewCall && !!queueLabel && !bridgeOwnsAlert && await mightBeBridged(event);
   const landings = configuredTrackedLandings();
   const trackedLanding = !!event.callee_phone_e164 && landings.includes(event.callee_phone_e164);
   const possibleTrackedCall = reviewNotice &&
@@ -401,7 +426,30 @@ async function processEvent(
   const holdItem = !!possibleTrackedCall || trackedLanding;
   if (reviewNotice) await deferNotice(event, holdItem);
 
-  if (isNewCall && queueLabel && !bridgeOwnsAlert && !holdItem) {
+  const nativeFirstDelivery = !!native && isNewCall && !!queueLabel && !bridgeOwnsAlert && !holdItem;
+  if (nativeFirstDelivery) {
+    const receipts = await deliverNativeOnce(deps.nativeDelivery || nativeDeliveryStore, {
+      callId, route: native!.extension, caller: event.caller_phone_e164!, did: event.callee_phone_e164!,
+    }, {
+      monday: () => mondayCreate({ callerPhone: event.caller_phone_e164!, callerName: event.caller_name,
+        incomingDateIso: new Date(event.event_ts_ms).toISOString(),
+        callStatus: protectedQueue && newStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING',
+        callQueue: queueLabel!, source: queueName, numberCalled: event.callee_phone_e164, zoomCallId: callId }),
+      slack: async () => {
+        // The original Zoom-call target works before the Monday receipt exists.
+        const text = formatNewCallMessage(event.caller_phone_e164!, event.caller_name,
+          queueName || classification.routeKind, classification.routeKind, undefined,
+          actionLink({ kind: 'zoom', id: callId }));
+        const result = await slackPost(config.slackChannelId, text);
+        if (!result.ok || !result.ts) throw Error('Missing native Slack receipt');
+        return result.ts;
+      },
+    });
+    update.monday_item_id = receipts.monday;
+    update.slack_parent_ts = receipts.slack;
+  }
+
+  if (!nativeFirstDelivery && isNewCall && queueLabel && !bridgeOwnsAlert && !holdItem) {
     try {
       const mondayItemId = await mondayCreate({
         callerPhone: event.caller_phone_e164 || 'Unknown',
@@ -410,13 +458,14 @@ async function processEvent(
         callStatus: protectedQueue && newStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING',
         callQueue: queueLabel,
         source: queueName,
+        ...(native ? { numberCalled: event.callee_phone_e164 } : {}),
         zoomCallId: callId,
       });
       update.monday_item_id = mondayItemId;
     } catch (error) {
       console.error('Monday item creation failed (non-blocking):', error);
     }
-  } else if (existingCall?.monday_item_id) {
+  } else if (!nativeFirstDelivery && existingCall?.monday_item_id) {
     const mondayStatus = callStatusToMondayLabel(newStatus as CallStatus);
     const statusChanged = previousStatus !== newStatus;
     const routeChanged = existingCall.route_kind_current !== classification.routeKind;
@@ -433,7 +482,7 @@ async function processEvent(
 
   const shouldPostSlack = queueLabel !== undefined;
 
-  if (shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice && !trackedLanding) {
+  if (!nativeFirstDelivery && shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice && !trackedLanding) {
     try {
       const mondayUrl = update.monday_item_id ? getMondayItemUrl(update.monday_item_id) : undefined;
       const slackMessage = formatNewCallMessage(
@@ -451,7 +500,7 @@ async function processEvent(
     } catch (error) {
       console.error('Slack post failed (non-blocking):', error);
     }
-  } else if (existingCall?.slack_parent_ts && previousStatus !== newStatus) {
+  } else if (!nativeFirstDelivery && existingCall?.slack_parent_ts && previousStatus !== newStatus) {
     try {
       const slackMessage = formatStatusUpdateMessage(previousStatus, newStatus, {
         answeredBy: event.callee_name,
@@ -534,10 +583,12 @@ export function createProcessorHandler(deps: ProcessorDependencies) {
 // ===================
 // Default Handler (Lambda Entry Point)
 // ===================
-const config = loadConfig();
-const supabase = getSupabaseClient();
-
-export const handler = createProcessorHandler({
+let defaultHandler: ReturnType<typeof createProcessorHandler> | undefined;
+function productionHandler() {
+  if (defaultHandler) return defaultHandler;
+  const config = loadConfig();
+  const supabase = getSupabaseClient();
+  return defaultHandler = createProcessorHandler({
   config,
   supabase,
   mondayCreate: (input) => createMondayItem(config.mondayApiToken, input),
@@ -547,4 +598,7 @@ export const handler = createProcessorHandler({
   lifxOff: () =>
     config.lifxToken ? turnBulbOff(config.lifxToken, config.lifxBulbLabel) : Promise.resolve(),
   now: () => Date.now(),
-});
+  });
+}
+// Importing the dependency-injected processor must never initialize production clients.
+export const handler = (event: SQSEvent) => productionHandler()(event);

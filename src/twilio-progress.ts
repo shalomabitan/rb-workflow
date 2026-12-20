@@ -4,6 +4,7 @@ import { postSlackMessage } from './slack';
 import type { SlackReceipt } from './first-number-link';
 import { isMainItemRoute, isTrackedRoute, itemRoutes, MainItemRoute } from './tracked-queues';
 import type { TrackedItemJob } from './tracked-queue-item';
+import { nativeCustomerRoutes } from './native-customer';
 
 interface ParentCall {
   to: string;
@@ -72,6 +73,10 @@ export async function deliverProgress(context: Context, event: ProgressEvent, po
   const parent = await client.calls(event.ParentCallSid).fetch();
   if (parent.direction !== 'inbound' || !Object.hasOwn(settings.ingress, parent.to) ||
       settings.ingress[parent.to] !== event.route) throw new Error('Parent call does not match the entry route');
+
+  // After a native cutover this private bridge is retired for new alerts.
+  // Keep voice routing untouched so an old or in-flight call is not disconnected.
+  if (nativeCustomerRoutes().some(route => route === event.route)) return;
 
   const earlyEntry = await context.rememberBridge?.(parent.from, event.ParentCallSid, Date.parse(event.Timestamp), event.route);
   const documents = client.sync.v1.services(context.SYNC_SERVICE_SID).documents;
