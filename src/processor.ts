@@ -23,6 +23,7 @@ import { liveMainBridge, mightBeBridged, deferNotice } from './bridge-notices';
 import { holdPrivateNotice } from './yard-sign-store';
 import { configuredTrackedLandings, mainItemRoutes, trackedQueues } from './tracked-queues';
 import { nativeCustomer, nativeCustomerRoutes } from './native-customer';
+import { deliverNativeOnce, nativeDeliveryStore, NativeDeliveryStore } from './native-delivery';
 import { applyEarlyPostcard, isTrackedItemJob, openTrackedItem, TrackedItemJob, trackedItemReceipt } from './tracked-queue-item';
 import { observePostcardRing } from './live-postcards';
 import { turnBulbOff } from './lifx';
@@ -38,6 +39,7 @@ export interface ProcessorDependencies {
   slackPost: (channel: string, text: string, threadTs?: string) => Promise<{ ok: boolean; ts?: string }>;
   lifxOff: () => Promise<void>;
   now: () => number;
+  nativeDelivery?: NativeDeliveryStore;
 }
 
 // ===================
@@ -422,7 +424,30 @@ async function processEvent(
   const holdItem = !!possibleTrackedCall || trackedLanding;
   if (reviewNotice) await deferNotice(event, holdItem);
 
-  if (isNewCall && queueLabel && !bridgeOwnsAlert && !holdItem) {
+  const nativeFirstDelivery = !!native && isNewCall && !!queueLabel && !bridgeOwnsAlert && !holdItem;
+  if (nativeFirstDelivery) {
+    const receipts = await deliverNativeOnce(deps.nativeDelivery || nativeDeliveryStore, {
+      callId, route: native!.extension, caller: event.caller_phone_e164!, did: event.callee_phone_e164!,
+    }, {
+      monday: () => mondayCreate({ callerPhone: event.caller_phone_e164!, callerName: event.caller_name,
+        incomingDateIso: new Date(event.event_ts_ms).toISOString(),
+        callStatus: protectedQueue && newStatus === 'ANSWERED' ? 'ANSWERED' : 'RINGING',
+        callQueue: queueLabel!, source: queueName, numberCalled: event.callee_phone_e164, zoomCallId: callId }),
+      slack: async () => {
+        // The original Zoom-call target works before the Monday receipt exists.
+        const text = formatNewCallMessage(event.caller_phone_e164!, event.caller_name,
+          queueName || classification.routeKind, classification.routeKind, undefined,
+          actionLink({ kind: 'zoom', id: callId }));
+        const result = await slackPost(config.slackChannelId, text);
+        if (!result.ok || !result.ts) throw Error('Missing native Slack receipt');
+        return result.ts;
+      },
+    });
+    update.monday_item_id = receipts.monday;
+    update.slack_parent_ts = receipts.slack;
+  }
+
+  if (!nativeFirstDelivery && isNewCall && queueLabel && !bridgeOwnsAlert && !holdItem) {
     try {
       const mondayItemId = await mondayCreate({
         callerPhone: event.caller_phone_e164 || 'Unknown',
@@ -438,7 +463,7 @@ async function processEvent(
     } catch (error) {
       console.error('Monday item creation failed (non-blocking):', error);
     }
-  } else if (existingCall?.monday_item_id) {
+  } else if (!nativeFirstDelivery && existingCall?.monday_item_id) {
     const mondayStatus = callStatusToMondayLabel(newStatus as CallStatus);
     const statusChanged = previousStatus !== newStatus;
     const routeChanged = existingCall.route_kind_current !== classification.routeKind;
@@ -455,7 +480,7 @@ async function processEvent(
 
   const shouldPostSlack = queueLabel !== undefined;
 
-  if (shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice && !trackedLanding) {
+  if (!nativeFirstDelivery && shouldPostSlack && isNewCall && !bridgeOwnsAlert && !reviewNotice && !trackedLanding) {
     try {
       const mondayUrl = update.monday_item_id ? getMondayItemUrl(update.monday_item_id) : undefined;
       const slackMessage = formatNewCallMessage(
@@ -473,7 +498,7 @@ async function processEvent(
     } catch (error) {
       console.error('Slack post failed (non-blocking):', error);
     }
-  } else if (existingCall?.slack_parent_ts && previousStatus !== newStatus) {
+  } else if (!nativeFirstDelivery && existingCall?.slack_parent_ts && previousStatus !== newStatus) {
     try {
       const slackMessage = formatStatusUpdateMessage(previousStatus, newStatus, {
         answeredBy: event.callee_name,

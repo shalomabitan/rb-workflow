@@ -94,3 +94,18 @@ all public numbers, queue resources, existing call records and the webhook API.
 - [Zoom caller ID behavior for external forwarding](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0063187)
 - [Zoom direct number assignment to call queues](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0065370)
 - [Zoom live phone webhook events](https://developers.zoom.us/docs/api/phone/events/)
+
+## Candidate correction contract
+
+The native path now claims each original call in a durable delivery ledger before
+parallel first notifications. Destination receipts survive a failure to save the
+ordinary call record. An ambiguous send/receipt is reconciled manually, without
+blind retries. The first Slack Action Call link targets the original Zoom call
+while Monday creates the item. Existing non-native behavior is unchanged.
+
+Before any native activation, populate and review the complete E.164 inventory
+in `/zoom-workflow/first-number/company-numbers`; it resolves to
+`NATIVE_COMPANY_NUMBERS`. Missing/malformed/incomplete known-number configuration
+fails closed. This branch does not write that production parameter or enable the
+native routes. Nine explicit offline release gates and 259 regression tests pass;
+full fixed-candidate integration still requires the separate guarded test setup.

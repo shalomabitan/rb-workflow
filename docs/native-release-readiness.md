@@ -29,8 +29,10 @@ performed. Its `.gate.ts` extension and explicit config keep blocking release
 requirements separate from the existing default regression suite. It must be run
 explicitly before release; a green `npm test` alone is insufficient.
 
-Nine checks currently FAIL: each of these three requirements fails on Radius,
-Yard Sign and Truck. See `release-checks/latest-results.json`.
+All nine checks now PASS across Radius, Yard Sign and Truck. See
+`pilot/native-routing/release-checks/latest-results.json`; the original failures
+are retained in `previous-failed-results.json`. These are offline code gates, not
+proof of a deployed full candidate workflow.
 
 | Blocker | Observed failure | Required correction before live validation |
 |---|---|---|
@@ -38,8 +40,9 @@ Yard Sign and Truck. See `release-checks/latest-results.json`.
 | Retry ownership | A receipt-save failure after destination writes, followed by FIFO retry, creates a second item/alert | Establish durable ownership before send; preserve per-destination results across persistence failure; reconcile ambiguous sends instead of blind recreation; test crash/timeout boundaries |
 | Company caller IDs | A known Roof Buddy primary DID outside the three marketing lists is accepted as a PSTN customer | Use a verified complete business-number inventory (including public numbers and internal landings), fail closed on company/missing identities, and test all caller-ID choices |
 
-No runtime correction or deployment is included in this preparation. Fix these
-requirements and rerun the explicit release suite until every assertion passes.
+Candidate runtime corrections are now implemented on the inactive branch. The
+three requirements above pass, alongside 259 default regression tests, TypeScript
+and a processor bundle. No runtime deployment is included.
 Do not copy the isolated adapter's timing or durable-claim guarantees onto the
 production handler merely because it shares the identity helper.
 
@@ -92,8 +95,8 @@ this is distinct from the already passed isolated observation.
 
 ## Current preparation status
 
-- Existing regression suite: 241 passing; TypeScript passes.
-- Explicit release gates: nine failing (three blocker types across three routes).
+- Regression suite: 259 passing; TypeScript and processor bundle pass.
+- Explicit release gates: nine passing; original failed evidence retained.
 - Google Voice is a prepared second-origin option; delivered identity still unverified.
 - Fresh full Zoom inventory export/hash is outstanding. Admin portal export is
   required with current credentials; do not silently broaden investigation scopes.
@@ -101,3 +104,40 @@ this is distinct from the already passed isolated observation.
   is prepared separately. No live board item, column or automation was changed.
 - No test calls, production writes, resource purchases, deployments or activation
   occur as part of this packet. Keep production and PR #16 inactive while blocked.
+
+## Fixed candidate delivery and remaining test handoff
+
+Native first notifications now use an independent durable ownership ledger in the
+existing configured BridgeNoticeTable. The processor claims the original call
+before sending, starts Monday and Slack in parallel, then stores immutable
+per-destination receipts before saving the normal call record. A retry after a
+call-record failure restores both provider IDs from strongly consistent ledger
+reads rather than posting again. Claim or receipt ambiguity, a crash after claim,
+or a provider timeout fails for manual reconciliation; it never blindly resends.
+The first Slack Action Call target uses the original Zoom call ID while the item
+is being created. Non-native delivery retains its existing behavior.
+
+Ledger claims retain an identity fingerprint and provider IDs, not raw customer
+numbers/payloads. They have no automatic expiry: expiry must not turn an old retry
+into another send. A retention/archival decision and an audited reconciliation
+procedure are required before rollout. Existing Query/PutItem permissions are
+used; no production IAM change is proposed. Never delete/reopen a claim to retry
+an ambiguous customer notification. First inspect the matching provider item or
+message, verify original call ownership, and backfill/reconcile through an audited
+operator action.
+
+NATIVE_COMPANY_NUMBERS is a new inactive configuration input resolved from
+/zoom-workflow/first-number/company-numbers with an empty fallback. Native calls
+fail closed if the reviewed inventory is missing, malformed or omits known
+marketing/configured landing numbers. Known postcard business numbers are also
+rejected. Supply the complete current exported company-number inventory only
+after review; no production parameter was written by these changes.
+
+The existing live private pilot still runs the separate receiver artifact
+receiver-connect-v8b.zip. It can verify Google Voice's external identity and
+upstream two-origin routing, but cannot prove these production-processor fixes
+live. For full candidate tests, first provision the guarded representative private
+handler/storage/schema described above, with the fixed native delivery adapter
+and reviewed test-route bindings that preserve actual test DIDs. Do not activate
+the public native queues or send synthetic events to the ordinary dev stack.
+Keep the pilot paused until a coordinated test window.

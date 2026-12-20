@@ -1,3 +1,4 @@
+import { memoryNativeDeliveryStore, testNativeCompanyNumbers } from '../../../test/helpers/native-delivery';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SQSEvent } from 'aws-lambda';
 import { createProcessorHandler, type ProcessorDependencies } from '../../../src/processor';
@@ -13,6 +14,7 @@ vi.mock('../../../src/bridge-notices', () => ({ liveMainBridge: vi.fn(async () =
 vi.mock('../../../src/tracked-queue-item', () => ({ applyEarlyPostcard: vi.fn(),
   isTrackedItemJob: () => false, openTrackedItem: vi.fn(), trackedItemReceipt: vi.fn() }));
 beforeEach(() => {
+  vi.stubEnv('NATIVE_COMPANY_NUMBERS', testNativeCompanyNumbers);
   vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010,8003,8013');
   vi.stubEnv('BRIDGE_NOTICE_TABLE', '');
   vi.stubGlobal('fetch', vi.fn(() => { throw Error('Network forbidden in offline release gates'); }));
@@ -36,7 +38,7 @@ function harness(route: keyof typeof trackedQueues, failFirstSave = false, calle
   const deps: ProcessorDependencies = { config: { ...loadConfig(), slackChannelId: 'OFFLINE_ONLY' },
     supabase: database as unknown as ProcessorDependencies['supabase'], mondayCreate: vi.fn(async () => 'offline-item'),
     mondayUpdateStatus: vi.fn(), slackPost: vi.fn(async () => ({ ok: true, ts: 'offline-parent' })),
-    lifxOff: vi.fn(async () => {}), now: Date.now };
+    lifxOff: vi.fn(async () => {}), nativeDelivery: memoryNativeDeliveryStore(), now: Date.now };
   const e = normalizePayload({ event: 'phone.callee_ringing', event_ts: Date.now(), payload: { object: {
     call_id: 'offline-release-gate-' + route, caller: { extension_type: 'pstn', phone_number: callerPhone },
     callee: { extension_type: 'user', extension_number: '1001', phone_number: queue.publicNumbers[0] },

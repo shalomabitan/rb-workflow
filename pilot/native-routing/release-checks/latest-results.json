@@ -1,48 +1,15 @@
 {
-  "capturedAt": "2026-12-20T01:34:59.696Z",
-  "testedRuntimeBaseCommit": "dc735dcb0b38a59c8ea6a230bbe8765c52094b90",
-  "processorSha256": "e5e156f71fc0da6f323ad3231cf8e46e78a09be802a1e7b106ce37be898c84cf",
+  "capturedAt": "2026-12-20T01:46:49.377Z",
+  "processorSha256": "d57b219cdfc4f082ded0f1be27b9eca5523b2de76cbc94800bc6cee85ca95650",
   "command": "npx vitest run --config pilot/native-routing/release-checks/vitest.config.ts",
   "networkAndNotifications": "mocked; no live calls",
-  "passed": 0,
-  "failed": 9,
-  "releaseReady": false,
-  "failures": [
-    {
-      "name": "radius: a pending Monday write must not delay first Slack",
-      "reason": "AssertionError: First Slack is still behind the Monday await: expected +0 to be 1 // Object.is equality"
-    },
-    {
-      "name": "yardSign: a pending Monday write must not delay first Slack",
-      "reason": "AssertionError: First Slack is still behind the Monday await: expected +0 to be 1 // Object.is equality"
-    },
-    {
-      "name": "truck: a pending Monday write must not delay first Slack",
-      "reason": "AssertionError: First Slack is still behind the Monday await: expected +0 to be 1 // Object.is equality"
-    },
-    {
-      "name": "radius: receipt-save failure and FIFO retry must not duplicate destinations",
-      "reason": "AssertionError: A destination result must remain owned when later persistence fails: expected \"spy\" to be called 1 times, but got 2 times"
-    },
-    {
-      "name": "yardSign: receipt-save failure and FIFO retry must not duplicate destinations",
-      "reason": "AssertionError: A destination result must remain owned when later persistence fails: expected \"spy\" to be called 1 times, but got 2 times"
-    },
-    {
-      "name": "truck: receipt-save failure and FIFO retry must not duplicate destinations",
-      "reason": "AssertionError: A destination result must remain owned when later persistence fails: expected \"spy\" to be called 1 times, but got 2 times"
-    },
-    {
-      "name": "radius: a known company DID presented as PSTN must not become a customer",
-      "reason": "AssertionError: expected \"spy\" to not be called at all, but actually been called 1 times"
-    },
-    {
-      "name": "yardSign: a known company DID presented as PSTN must not become a customer",
-      "reason": "AssertionError: expected \"spy\" to not be called at all, but actually been called 1 times"
-    },
-    {
-      "name": "truck: a known company DID presented as PSTN must not become a customer",
-      "reason": "AssertionError: expected \"spy\" to not be called at all, but actually been called 1 times"
-    }
-  ]
+  "passed": 9,
+  "failed": 0,
+  "existingRegressionTestsPassed": 259,
+  "typeScriptPassed": true,
+  "processorBundlePassed": true,
+  "offlineCodeGatesPassed": true,
+  "productionReleaseReady": false,
+  "liveCandidateIntegrationVerified": false,
+  "failures": []
 }

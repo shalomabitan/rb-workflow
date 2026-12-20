@@ -1,5 +1,6 @@
+import { memoryNativeDeliveryStore, testNativeCompanyNumbers } from './helpers/native-delivery';
 import type { SQSEvent } from 'aws-lambda';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { nativeCustomer, nativeCustomerRoutes } from '../src/native-customer';
 import { createProcessorHandler, ProcessorDependencies } from '../src/processor';
 import { normalizePayload } from '../src/ingress';
@@ -14,6 +15,7 @@ vi.mock('../src/supabase', () => ({ getSupabaseClient: () => ({}) }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); });
 
 const caller = '+12125550123';
+beforeEach(() => vi.stubEnv('NATIVE_COMPANY_NUMBERS', testNativeCompanyNumbers));
 function ring(route: keyof typeof trackedQueues = 'radius'): NormalizedEvent {
   const queue = trackedQueues[route];
   return normalizePayload({ event: 'phone.callee_ringing', event_ts: Date.now(), payload: { object: {
@@ -36,7 +38,7 @@ function harness() {
     } }) }) }) };
   const deps: ProcessorDependencies = { config: { ...loadConfig(), slackChannelId: 'test-incoming' }, supabase: database as unknown as ProcessorDependencies['supabase'],
     mondayCreate: vi.fn(async () => '77'), mondayUpdateStatus: vi.fn(),
-    slackPost: vi.fn(async () => ({ ok: true, ts: '123.456' })), lifxOff: vi.fn(async () => {}), now: Date.now };
+    slackPost: vi.fn(async () => ({ ok: true, ts: '123.456' })), lifxOff: vi.fn(async () => {}), nativeDelivery: memoryNativeDeliveryStore(), now: Date.now };
   const process = createProcessorHandler(deps);
   const deliver = (event: NormalizedEvent) => process({ Records: [{ body: JSON.stringify(event),
     attributes: { SentTimestamp: String(event.event_ts_ms), ApproximateReceiveCount: '1' } }] } as SQSEvent);
@@ -132,4 +134,57 @@ it('keeps simultaneous callers separate and does not create again on redelivery'
   await deliver(second);
   expect(deps.mondayCreate).toHaveBeenCalledTimes(2);
   expect(deps.slackPost).toHaveBeenCalledTimes(2);
+});
+
+it('requires a reviewed inventory before accepting any native customer', async () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  vi.stubEnv('NATIVE_COMPANY_NUMBERS', '');
+  const { deps, deliver } = harness();
+  expect((await deliver(ring())).batchItemFailures).toHaveLength(1);
+  expect(deps.mondayCreate).not.toHaveBeenCalled(); expect(deps.slackPost).not.toHaveBeenCalled();
+});
+it('rejects malformed inventory and an inventory omitting a known marketing DID', () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  for (const value of ['not-a-number', '+18553028339']) {
+    vi.stubEnv('NATIVE_COMPANY_NUMBERS', value);
+    expect(() => nativeCustomer(ring())).toThrow('inventory');
+  }
+});
+it('uses every number in the reviewed inventory, not just the marketing lists', async () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  vi.stubEnv('NATIVE_COMPANY_NUMBERS', testNativeCompanyNumbers + ',+12125550987');
+  const { deps, deliver } = harness();
+  await deliver({ ...ring(), caller_phone_e164: '+12125550987' });
+  expect(deps.mondayCreate).not.toHaveBeenCalled(); expect(deps.slackPost).not.toHaveBeenCalled();
+});
+it('keeps the first Action Call bound to the original Zoom call while Monday is pending', async () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  vi.stubEnv('ACTION_CALL_BASE_URL', 'https://offline.invalid');
+  vi.stubEnv('ACTION_CALL_SIGNING_KEY', 'offline-test-key');
+  const { deps, deliver } = harness(); let release!: (id: string) => void;
+  vi.mocked(deps.mondayCreate).mockImplementation(() => new Promise(r => { release = r; }));
+  const pending = deliver(ring());
+  await vi.waitFor(() => expect(deps.slackPost).toHaveBeenCalledOnce());
+  const text = vi.mocked(deps.slackPost).mock.calls[0][1];
+  expect(text).toContain('/action-call/zoom/1234567890/');
+  expect(text).toContain(caller); release('77'); await pending;
+});
+it('also rejects known postcard business numbers when omitted from a supplied inventory', async () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  vi.stubEnv('NATIVE_COMPANY_NUMBERS', testNativeCompanyNumbers.replace('+18553028339,', ''));
+  const { deps, deliver } = harness();
+  await deliver({ ...ring(), caller_phone_e164: '+18553028339' });
+  expect(deps.mondayCreate).not.toHaveBeenCalled(); expect(deps.slackPost).not.toHaveBeenCalled();
+});
+it('recovers destination receipts after a database-save failure with a fresh processor instance', async () => {
+  vi.stubEnv('NATIVE_CUSTOMER_QUEUE_EXTENSIONS', '8010');
+  const { deps, deliver, insert, rows } = harness();
+  insert.mockImplementationOnce(async () => ({ error: new Error('Injected database failure') } as never));
+  const event = ring();
+  expect((await deliver(event)).batchItemFailures).toHaveLength(1);
+  const restarted = createProcessorHandler(deps);
+  expect(await restarted({ Records: [{ messageId: 'retry', body: JSON.stringify(event),
+    attributes: { SentTimestamp: String(event.event_ts_ms), ApproximateReceiveCount: '2' } }] } as SQSEvent)).toEqual({ batchItemFailures: [] });
+  expect(deps.mondayCreate).toHaveBeenCalledOnce(); expect(deps.slackPost).toHaveBeenCalledOnce();
+  expect(rows.get(event.call_id)).toMatchObject({ monday_item_id: '77', slack_parent_ts: '123.456' });
 });
