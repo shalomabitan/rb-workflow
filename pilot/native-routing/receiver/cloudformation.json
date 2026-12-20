@@ -141,23 +141,23 @@
                 {
                   "Effect": "Allow",
                   "Action": [
-                    "sqs:SendMessage"
-                  ],
-                  "Resource": {
-                    "Fn::GetAtt": [
-                      "Queue",
-                      "Arn"
-                    ]
-                  }
-                },
-                {
-                  "Effect": "Allow",
-                  "Action": [
                     "logs:CreateLogStream",
                     "logs:PutLogEvents"
                   ],
                   "Resource": {
                     "Fn::Sub": "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/rb-native-pilot-isolated-ingress:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Table",
+                      "Arn"
+                    ]
                   }
                 }
               ]
@@ -195,7 +195,7 @@
             "Ref": "ArtifactKey"
           }
         },
-        "Timeout": 10,
+        "Timeout": 20,
         "MemorySize": 1769,
         "Environment": {
           "Variables": {
@@ -207,7 +207,8 @@
               "Ref": "Queue"
             },
             "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings",
-            "PILOT_VALIDATION_ONLY": "true"
+            "PILOT_VALIDATION_ONLY": "true",
+            "PILOT_DIRECT_DELIVERY": "true"
           }
         }
       },
@@ -425,7 +426,7 @@
           ]
         },
         "PayloadFormatVersion": "2.0",
-        "TimeoutInMillis": 10000
+        "TimeoutInMillis": 20000
       }
     },
     "Route": {

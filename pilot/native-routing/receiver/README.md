@@ -8,9 +8,12 @@ links; a passing pilot cannot certify those untested paths.
 
 The HTTPS ingress checks a timing-safe Zoom signature and five-minute timestamp
 window, signed CRC, Zoom account, original pilot DID, pilot queue, external PSTN
-identity and an authorized test-caller allowlist. It queues only eligible rings.
-The separate worker claims each original call with a durable DynamoDB conditional
-write, then sends Slack and Monday in parallel. First payloads, receipts, Zoom ringing timestamp when present and confirmation
+identity and an authorized test-caller allowlist. With `PILOT_DIRECT_DELIVERY=true`,
+the isolated ingress claims each eligible original call with a durable DynamoDB
+conditional write, then sends Slack and Monday in parallel before acknowledging
+the webhook. This avoids a queue handoff, second cold start and second settings
+read. The legacy queued adapter remains available for controlled rollback only;
+the FIFO mapping stays disabled for direct trials. First payloads, receipts, Zoom ringing timestamp when present and confirmation
 times stay in isolated storage. The ringing timestamp is not the original inbound
 arrival time and never certifies original-arrival latency. Reconcile arrival and
 pickup against completed Zoom history afterward; history must never gate delivery.
@@ -54,7 +57,7 @@ Runtime handlers: `runtime.ingress` and `runtime.worker`; Node 22, worker timeou
 20 seconds, FIFO batch size 1, visibility >=120 seconds, maxReceiveCount 2.
 Enable point-in-time recovery and block public table access through IAM. Restrict
 queue sends to the ingress role and worker reads to its role; no other producers.
-Ingress needs only SendMessage and the dedicated SSM settings read. Worker needs
+Direct ingress needs only table PutItem and the dedicated SSM settings read. Worker needs
 only table PutItem, queue consume and that same SSM read. Retain logs for 14 days;
 never log raw bodies, credentials or caller numbers in CloudWatch. Alarm on DLQ,
 errors and evidence of missing/ambiguous notification results.
@@ -157,3 +160,30 @@ receipt, queue send, worker/settings/claim and per-destination request/confirmat
 times. Monday returns its own created_at as supporting evidence, whose timestamp
 precision must still be respected. None of these changes proves five-second
 original-arrival delivery until the next live trial.
+
+## Direct-delivery timing trial
+
+The v6 immediate-redial batch had correct first numbers and one item/alert per
+call, but the first Monday confirmation took 5.637 seconds from Zoom history
+arrival (second call: 3.275 seconds). Do not count that batch as a strict timing
+pass. Original history timestamps have one-second precision.
+
+The next isolated revision removes the SQS handoff from eligible ringing alerts.
+Both destinations still start in parallel only after the same durable conditional
+claim. Signature, exact account/DID/queue, caller allowlist, company-number and
+internal-extension checks remain before any claim. Lifecycle events remain
+diagnostic-only. There is no history lookup, OAuth refresh, placeholder number or
+new automatic retry in delivery. Receipt metadata labels direct delivery and
+leaves worker/SQS timestamps null. Ambiguous sends and crashes after claim still
+require manual reconciliation. Webhook retries use the same durable claim and
+cannot send a second customer entry, including when the response is delayed.
+
+Default provisioning remains paused. Only the dedicated ingress role gains
+PutItem on the existing isolated evidence table, replacing SendMessage. Queue,
+API ID, role trust, all production resources and PR activation remain unchanged.
+No provisioned concurrency or scheduled warming is added. The stage concurrency
+quota is 10, which cannot support provisioned concurrency while retaining AWS
+required unreserved capacity. The changed alert path must be live-tested, including
+a cold call, redial, unanswered voicemail and internal callbacks; unit tests or a
+duplicate replay cannot certify the first-alert five-second target. The existing
+direct-to-voicemail-without-ring-event gap remains outside this change.

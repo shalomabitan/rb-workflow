@@ -31,6 +31,7 @@ export interface Profile {
 export interface Evidence {
   callId: string; receivedAt: number; eventAt: number; startAt?: number;
   caller: string; did: string; queue: string; rawBody: string;
+  deliveryMode?: 'direct' | 'queued';
   apiGatewayAt?: number; workerStartedAt?: number; settingsReadyAt?: number; sqsSentAt?: number;
 }
 export interface ReceiverDependencies {
@@ -124,7 +125,7 @@ export function createWorker(d: WorkerDependencies) {
       try {
         const result = await d[destination](e);
         await d.record(e.callId, { destination, ...result, dispatchedAt, confirmedAt: d.now(),
-          claimStartedAt, claimedAt, workerStartedAt: e.workerStartedAt ?? null,
+          deliveryMode: e.deliveryMode ?? 'queued', claimStartedAt, claimedAt, workerStartedAt: e.workerStartedAt ?? null,
           settingsReadyAt: e.settingsReadyAt ?? null, sqsSentAt: e.sqsSentAt ?? null,
           apiGatewayAt: e.apiGatewayAt ?? null, ingressReceivedAt: e.receivedAt,
           // Zoom ringing_start_time can follow original inbound arrival by seconds.

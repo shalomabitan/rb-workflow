@@ -36,8 +36,13 @@ export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
   }
   if (process.env.PILOT_ENABLED !== 'true') return { statusCode: 503, body: 'Pilot disabled' };
   const s = await getSettings();
+  const settingsReadyAt = Date.now();
   return createReceiver({ profile: s.profile, now: () => receivedAt,
     observe: e => console.info(JSON.stringify(e)), enqueue: async e => {
+    if (process.env.PILOT_DIRECT_DELIVERY === 'true') {
+      await dispatch({ ...e, apiGatewayAt: event.requestContext?.timeEpoch, settingsReadyAt, deliveryMode: 'direct' }, s);
+      return;
+    }
     await awsJson('sendMessage', { QueueUrl: process.env.PILOT_QUEUE_URL,
       MessageBody: JSON.stringify({ ...e, apiGatewayAt: event.requestContext?.timeEpoch }), MessageGroupId: callKey(e.callId),
       MessageDeduplicationId: callKey(e.callId) });
@@ -57,6 +62,21 @@ export async function worker(event: SQSEvent, context: Context) {
   if (process.env.PILOT_ENABLED !== 'true') throw Error('Pilot disabled');
   const s = await getSettings();
   const settingsReadyAt = Date.now();
+  for (const record of event.Records) {
+    const e: Evidence = JSON.parse(record.body);
+    e.workerStartedAt = workerStartedAt;
+    e.settingsReadyAt = settingsReadyAt;
+    const sentAt = Number(record.attributes?.SentTimestamp);
+    if (Number.isFinite(sentAt)) e.sqsSentAt = sentAt;
+    // Worker fails closed even for an improperly injected SQS message.
+    if (!s.profile.enabled || e.did !== s.profile.did || e.queue !== s.profile.queue ||
+        !s.profile.callers.includes(e.caller) || [...s.profile.companyNumbers, e.did].includes(e.caller)) continue;
+    e.deliveryMode = 'queued';
+    await dispatch(e, s);
+  }
+}
+
+async function dispatch(e: Evidence, s: Settings) {
   // Check on every invocation, including warm workers, before claiming a call.
   // Refresh the dedicated OAuth credential before a coordinated test; never delay
   // alerts for an OAuth exchange or risk partially delivering with an expired token.
@@ -96,15 +116,5 @@ export async function worker(event: SQSEvent, context: Context) {
       if (!r.data?.create_item?.id) throw Error('Missing Monday receipt');
       return { id: r.data.create_item.id, firstPayload, providerCreatedAt: r.data.create_item.created_at };
     } });
-  for (const record of event.Records) {
-    const e: Evidence = JSON.parse(record.body);
-    e.workerStartedAt = workerStartedAt;
-    e.settingsReadyAt = settingsReadyAt;
-    const sentAt = Number(record.attributes?.SentTimestamp);
-    if (Number.isFinite(sentAt)) e.sqsSentAt = sentAt;
-    // Worker fails closed even for an improperly injected SQS message.
-    if (!s.profile.enabled || e.did !== s.profile.did || e.queue !== s.profile.queue ||
-        !s.profile.callers.includes(e.caller) || [...s.profile.companyNumbers, e.did].includes(e.caller)) continue;
-    await run(e);
-  }
+  await run(e);
 }
