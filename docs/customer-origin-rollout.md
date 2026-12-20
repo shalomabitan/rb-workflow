@@ -4,6 +4,8 @@ Status: DRAFT / INACTIVE. This PR is not a production-ready routing change by
 itself. Do not deploy, assign public DIDs, or set the activation parameter until
 the routing plan and end-to-end validation below have been reviewed.
 
+Current remaining checks and executable blockers: [native release readiness](native-release-readiness.md). The isolated one-cellphone pass does not clear the full processor release gates.
+
 ## Required behavior
 
 The first Slack notification and first Monday item must use the customer's

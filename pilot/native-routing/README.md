@@ -101,3 +101,14 @@ a coordinated routing/config rollback and the AGENTS.md release checks.
 The check is read-only. The example intentionally fails until real isolated
 resources have been verified. A successful preflight only means the setup may
 be reviewed; it neither executes a test nor certifies Zoom routing or latency.
+
+## Current remaining production gates
+
+The selected one-cellphone pilot and active 15-minute observation have passed.
+Full production readiness remains blocked by the explicit processor release
+checks and the remaining multi-origin/routing/status/failure matrix. See
+[release readiness](../../docs/native-release-readiness.md) and
+[executable release checks](release-checks/README.md). Current user authorization
+permits preparation and the private pilot only; production and PR #16 remain
+inactive. Earlier preparation-only wording above describes the original packet,
+not evidence that all later authorized pilot work is unperformed.
