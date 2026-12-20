@@ -1,5 +1,6 @@
 import type { APIGatewayProxyEventV2, Context, SQSEvent } from 'aws-lambda';
 import { awsJson } from './aws-json';
+import { postMonday, prepareMondayConnection } from './monday-transport';
 import { callKey, checkProfile, createReceiver, createValidationReceiver, createWorker, Evidence, Profile } from './core';
 
 // Deliberately imports neither ingress.ts nor processor.ts: both bootstrap prod clients.
@@ -35,7 +36,9 @@ export async function ingress(event: APIGatewayProxyEventV2, context: Context) {
     return createValidationReceiver(parameter.Parameter.Value, Date.now)(event);
   }
   if (process.env.PILOT_ENABLED !== 'true') return { statusCode: 503, body: 'Pilot disabled' };
-  const s = await getSettings();
+  const pendingSettings = getSettings();
+  if (process.env.PILOT_PRECONNECT_MONDAY === 'true') prepareMondayConnection();
+  const s = await pendingSettings;
   const settingsReadyAt = Date.now();
   return createReceiver({ profile: s.profile, now: () => receivedAt,
     observe: e => console.info(JSON.stringify(e)), enqueue: async e => {
@@ -112,9 +115,12 @@ async function dispatch(e: Evidence, s: Settings) {
         variables: { b: s.mondayBoard, n: `[ISOLATED TEST] ${e.caller}`, c: JSON.stringify({
           [s.phoneColumn]: { phone: e.caller, countryShortName: 'US' },
           [s.sourceColumn]: 'Native caller-ID pilot', [s.didColumn]: e.did }) } });
-      const r = await post('https://api.monday.com/v2', `Bearer ${s.mondayToken}`, JSON.parse(firstPayload));
+      const response = process.env.PILOT_PRECONNECT_MONDAY === 'true'
+        ? await postMonday(s.mondayToken, JSON.parse(firstPayload))
+        : { result: await post('https://api.monday.com/v2', `Bearer ${s.mondayToken}`, JSON.parse(firstPayload)), network: undefined };
+      const r = response.result;
       if (!r.data?.create_item?.id) throw Error('Missing Monday receipt');
-      return { id: r.data.create_item.id, firstPayload, providerCreatedAt: r.data.create_item.created_at };
+      return { id: r.data.create_item.id, firstPayload, network: response.network, providerCreatedAt: r.data.create_item.created_at };
     } });
   await run(e);
 }

@@ -208,7 +208,8 @@
             },
             "PILOT_SETTINGS_PATH": "/rb-native-pilot/isolated/settings",
             "PILOT_VALIDATION_ONLY": "true",
-            "PILOT_DIRECT_DELIVERY": "true"
+            "PILOT_DIRECT_DELIVERY": "true",
+            "PILOT_PRECONNECT_MONDAY": "true"
           }
         }
       },

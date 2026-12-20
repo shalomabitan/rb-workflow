@@ -187,3 +187,29 @@ required unreserved capacity. The changed alert path must be live-tested, includ
 a cold call, redial, unanswered voicemail and internal callbacks; unit tests or a
 duplicate replay cannot certify the first-alert five-second target. The existing
 direct-to-voicemail-without-ring-event gap remains outside this change.
+
+## Monday connection preparation trial
+
+The first direct cold-start test posted Slack at 4.100 seconds from recorded
+arrival. Monday created_at was four whole seconds after arrival, but the API
+confirmation returned at 5.134 seconds. Keep creation and confirmation separate;
+do not label that a strict confirmation-based pass or claim a late response proves
+a late item. The tester clicked Skip, and Zoom recorded a rejected member leg then
+voicemail. Unattended ring-to-timeout remains untested.
+
+With PILOT_PRECONNECT_MONDAY=true, a single optional unauthenticated HEAD to the
+fixed public Monday endpoint overlaps the first encrypted settings read. The
+subsequent mutation uses the same native Node HTTPS keep-alive agent. HEAD carries
+no credential, caller data or mutation. It has a 500 ms deadline, never gates the
+POST, and cannot fail the call; the agent allows a second socket if it is still
+busy. No recurring warmer, added dependency, TLS customization or automatic POST
+retry is introduced. Standard certificate validation remains enabled. Every POST
+still has its four-second deadline, bounded response size, provider-error checks
+and durable claim before send. Receipt-only network timestamps and the reused
+socket flag distinguish connection setup from provider/response time.
+
+This is a latency reduction candidate, not an end-to-end guarantee: Zoom routing
+and Monday service time remain external. Deploy only to the paused isolated
+resources, verify CRC and duplicate replay, then recycle only ingress before the
+next cold test. Fresh caller timing and untouched voicemail timeout must pass live
+before moving on; production and PR activation remain out of scope.

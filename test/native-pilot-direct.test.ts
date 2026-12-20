@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import type { APIGatewayProxyEventV2, Context } from 'aws-lambda';
-const mocks = vi.hoisted(() => ({ aws: vi.fn() }));
+const mocks = vi.hoisted(() => ({ aws: vi.fn(), prepare: vi.fn(), monday: vi.fn() }));
 vi.mock('../pilot/native-routing/receiver/aws-json', () => ({ awsJson: mocks.aws }));
+vi.mock('../pilot/native-routing/receiver/monday-transport', () => ({ prepareMondayConnection: mocks.prepare, postMonday: mocks.monday }));
 const now = 1800000000000;
 const profile = { accountId: 'test-account', did: '+12125550999', queue: '7899',
   companyNumbers: ['+19093590134'], callers: ['+12125550123'], secret: 'test-only', enabled: true };
@@ -20,11 +21,11 @@ function event(kind = 'phone.callee_ringing', callerType = 'pstn', caller = prof
     requestContext: { timeEpoch: now - 10 } } as unknown as APIGatewayProxyEventV2;
 }
 beforeEach(() => {
-  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(now); mocks.aws.mockReset();
+  vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(now); mocks.aws.mockReset(); mocks.prepare.mockReset(); mocks.monday.mockReset();
   for (const [key, value] of Object.entries({ AWS_REGION: 'us-west-2', PILOT_TABLE: 'rb-native-pilot-isolated',
     PILOT_QUEUE_URL: 'https://sqs.us-west-2.amazonaws.com/488762301321/rb-native-pilot-isolated.fifo',
     PILOT_SETTINGS_PATH: '/rb-native-pilot/isolated/settings', PILOT_ENABLED: 'true',
-    PILOT_VALIDATION_ONLY: 'false', PILOT_DIRECT_DELIVERY: 'true' })) vi.stubEnv(key, value);
+    PILOT_VALIDATION_ONLY: 'false', PILOT_DIRECT_DELIVERY: 'true', PILOT_PRECONNECT_MONDAY: 'false' })) vi.stubEnv(key, value);
   mocks.aws.mockImplementation(async op => op === 'getParameter'
     ? { Parameter: { Value: JSON.stringify(settings) } } : {});
 });
@@ -78,4 +79,28 @@ it('rejects an expired Monday credential before claiming or sending either alert
   const { ingress } = await import('../pilot/native-routing/receiver/runtime');
   await expect(ingress(event(), context)).rejects.toThrow('needs refresh');
   expect(mocks.aws).toHaveBeenCalledOnce(); expect(send).not.toHaveBeenCalled();
+});
+
+it('prepares Monday alongside settings and records actual network evidence without gating Slack', async () => {
+  vi.stubEnv('PILOT_PRECONNECT_MONDAY', 'true');
+  let release!: () => void;
+  mocks.monday.mockImplementation(async () => { await new Promise<void>(r => { release = r; }); return {
+    result: { data: { create_item: { id: 'new-item', created_at: '2026-12-20T00:00:00Z' } } },
+    network: { connectionReused: true, responseEndedAt: now } }; });
+  const slack = vi.fn(async () => new Response('{"ok":true,"ts":"1800000000.2"}'));
+  vi.stubGlobal('fetch', slack);
+  const { ingress } = await import('../pilot/native-routing/receiver/runtime');
+  const pending = ingress(event(), context);
+  await vi.waitFor(() => expect(mocks.monday).toHaveBeenCalledOnce());
+  expect(mocks.prepare).toHaveBeenCalledOnce(); expect(slack).toHaveBeenCalledOnce();
+  expect(JSON.stringify(mocks.monday.mock.calls[0][1])).toContain(profile.callers[0]);
+  release(); await pending;
+  const receipt = mocks.aws.mock.calls.find(([op, body]) => op === 'putItem' && body.Item.sk.S === 'monday');
+  expect(JSON.parse(receipt![1].Item.evidence.S).network).toEqual({ connectionReused: true, responseEndedAt: now });
+});
+it('never prepares connections while pilot processing is disabled', async () => {
+  vi.stubEnv('PILOT_PRECONNECT_MONDAY', 'true'); vi.stubEnv('PILOT_ENABLED', 'false');
+  const { ingress } = await import('../pilot/native-routing/receiver/runtime');
+  expect((await ingress(event(), context)).statusCode).toBe(503);
+  expect(mocks.prepare).not.toHaveBeenCalled(); expect(mocks.aws).not.toHaveBeenCalled();
 });
