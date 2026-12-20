@@ -9,7 +9,7 @@ beforeEach(() => {
     const req = new EventEmitter() as any; req.reusedSocket = true;
     req.end = (body: unknown) => {
       mock.bodies.push(body);
-      if (options.method === 'HEAD') return; // A stalled optional HEAD must not block POST.
+      if (options.method === 'GET') return; // A stalled optional GET must not block POST.
       queueMicrotask(() => {
         if (mock.mode === 'network') { req.emit('error', Error('private details')); return; }
         const res = new EventEmitter() as any; res.statusCode = mock.mode === 'status' ? 429 : 200;
@@ -21,14 +21,14 @@ beforeEach(() => {
     return req;
   });
 });
-it('overlaps an unauthenticated fixed-endpoint HEAD and reuses the agent without gating POST', async () => {
+it('overlaps an unauthenticated fixed-endpoint GET and reuses the agent without gating POST', async () => {
   const { prepareMondayConnection, postMonday } = await import('../pilot/native-routing/receiver/monday-transport');
   prepareMondayConnection(); prepareMondayConnection();
   const body = { variables: { customer: '+13107709557', name: 'Call é' } };
   const out = await postMonday('unit-token', body);
   expect(mock.request).toHaveBeenCalledTimes(2);
   expect(mock.request.mock.calls.every(x => x[0] === 'https://api.monday.com/v2')).toBe(true);
-  expect(mock.options[0]).toMatchObject({ method: 'HEAD' });
+  expect(mock.options[0]).toMatchObject({ method: 'GET' });
   expect(mock.options[0].headers).toBeUndefined(); expect(mock.bodies[0]).toBeUndefined();
   expect(mock.options[1].agent).toBe(mock.options[0].agent);
   expect(mock.options[1].headers).toMatchObject({ Authorization: 'Bearer unit-token',

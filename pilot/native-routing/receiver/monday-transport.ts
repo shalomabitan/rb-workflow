@@ -1,7 +1,7 @@
 import { Agent, request } from 'node:https';
 
-// Fixed public endpoint; the optional HEAD contains no token, call data or mutation.
-// It overlaps the initial SSM read. A slow/failed HEAD never gates the actual POST.
+// Fixed public endpoint; the optional GET contains no token, call data or mutation.
+// It overlaps the initial SSM read. A slow/failed GET never gates the actual POST.
 const endpoint = 'https://api.monday.com/v2';
 const agent = new Agent({ keepAlive: true, maxSockets: 2, maxFreeSockets: 2, scheduling: 'lifo' });
 let prepared = false;
@@ -9,7 +9,7 @@ export function prepareMondayConnection() {
   if (prepared) return;
   prepared = true;
   try {
-    const req = request(endpoint, { method: 'HEAD', agent, signal: AbortSignal.timeout(500) }, res => {
+    const req = request(endpoint, { method: 'GET', agent, signal: AbortSignal.timeout(500) }, res => {
       res.on('error', () => {}); res.resume();
     });
     req.on('error', () => {}); req.end();

@@ -197,9 +197,9 @@ do not label that a strict confirmation-based pass or claim a late response prov
 a late item. The tester clicked Skip, and Zoom recorded a rejected member leg then
 voicemail. Unattended ring-to-timeout remains untested.
 
-With PILOT_PRECONNECT_MONDAY=true, a single optional unauthenticated HEAD to the
+With PILOT_PRECONNECT_MONDAY=true, a single optional unauthenticated GET to the
 fixed public Monday endpoint overlaps the first encrypted settings read. The
-subsequent mutation uses the same native Node HTTPS keep-alive agent. HEAD carries
+subsequent mutation uses the same native Node HTTPS keep-alive agent. GET carries
 no credential, caller data or mutation. It has a 500 ms deadline, never gates the
 POST, and cannot fail the call; the agent allows a second socket if it is still
 busy. No recurring warmer, added dependency, TLS customization or automatic POST
